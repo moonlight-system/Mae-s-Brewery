@@ -28,6 +28,10 @@ export type CustomData = {
   hiddenIngredients: string[];
   /** Folders and ordering of the recipe list */
   organisation: Organisation;
+  /** Recipe shown when the app opens (null = the first one) */
+  startId: string | null;
+  /** Keys of the list sections (folder ids, "cocktails", "shots") that are folded */
+  collapsed: string[];
 };
 
 export const EMPTY_CUSTOM: CustomData = {
@@ -36,6 +40,8 @@ export const EMPTY_CUSTOM: CustomData = {
   hidden: [],
   hiddenIngredients: [],
   organisation: EMPTY_ORG,
+  startId: null,
+  collapsed: [],
 };
 
 export function loadCustom(): CustomData {
@@ -51,6 +57,10 @@ export function loadCustom(): CustomData {
         ? parsed.hiddenIngredients
         : [],
       organisation: cleanOrganisation((parsed as { organisation?: unknown }).organisation),
+      startId: typeof parsed.startId === "string" ? parsed.startId : null,
+      collapsed: Array.isArray(parsed.collapsed)
+        ? parsed.collapsed.filter((k): k is string => typeof k === "string")
+        : [],
     };
   } catch {
     return EMPTY_CUSTOM;
@@ -87,7 +97,12 @@ export function usedIngredientIds(cocktail: Cocktail): string[] {
   for (const variant of Object.values(cocktail.variants ?? {})) {
     fromSteps(variant.steps);
     fromSteps(variant.add);
-    Object.values(variant.replace ?? {}).forEach((id) => ids.add(id));
+    Object.entries(variant.replace ?? {}).forEach(([from, to]) => {
+      ids.add(from);
+      ids.add(to);
+    });
+    variant.remove?.forEach((id) => ids.add(id));
+    Object.keys(variant.quantities ?? {}).forEach((id) => ids.add(id));
   }
   return [...ids];
 }

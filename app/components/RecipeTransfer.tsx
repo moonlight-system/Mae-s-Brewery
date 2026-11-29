@@ -23,6 +23,12 @@ const secondary = `${button} border border-white/25 text-neutral-200 hover:bg-wh
 const count = (n: number, one: string, many: string) =>
   `${n} ${n > 1 ? many : one}`;
 
+/** 4210 -> "4,1 Ko" */
+const formatSize = (bytes: number) =>
+  bytes < 1024
+    ? `${bytes} octet${bytes > 1 ? "s" : ""}`
+    : `${(bytes / 1024).toFixed(1).replace(".", ",")} Ko`;
+
 /* ---------- Export ---------- */
 
 function ExportDialog({
@@ -69,11 +75,20 @@ function ExportDialog({
 
   async function download() {
     const result = await saveJsonFile(filename, text);
-    if (result.kind === "saved") setStatus({ text: "Fichier enregistré." });
-    else if (result.kind === "downloaded") setStatus({ text: "Téléchargement lancé." });
+    if (result.kind === "saved") {
+      setStatus(
+        result.verified
+          ? { text: `Fichier enregistré et vérifié (${formatSize(result.bytes)}).` }
+          : {
+              text: `Fichier enregistré (${formatSize(result.bytes)}), mais son contenu n’a pas pu être vérifié. Ouvrez-le depuis Téléchargements pour contrôler.`,
+            }
+      );
+    } else if (result.kind === "downloaded") setStatus({ text: "Téléchargement lancé." });
     else if (result.kind === "failed") {
       setStatus({
-        text: `Impossible d’enregistrer le fichier : ${result.message}. Utilisez « Copier le JSON » à la place.`,
+        text: `Impossible d’enregistrer le fichier : ${result.message}. Utilisez « Copier le JSON »${
+          canShare() ? " ou « Partager »" : ""
+        } à la place.`,
         error: true,
       });
     } else setStatus(null);

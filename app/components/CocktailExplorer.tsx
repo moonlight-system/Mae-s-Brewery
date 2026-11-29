@@ -360,7 +360,7 @@ const ICON = {
 
 /** Collapsible folders, then the cocktails and shots that are not in a folder. */
 function RecipeList({
-  sections, cocktails, activeId, organizing,
+  sections, cocktails, activeId, organizing, collapsed, onToggleSection,
   onSelect, onLongPress, onMoveRecipe, onPickFolder,
   onMoveFolder, onRenameFolder, onDeleteFolder,
 }: {
@@ -368,6 +368,9 @@ function RecipeList({
   cocktails: Record<string, Cocktail>;
   activeId: string;
   organizing: boolean;
+  /** Keys of the sections that are folded */
+  collapsed: string[];
+  onToggleSection: (key: string, open: boolean) => void;
   onSelect: (id: string) => void;
   onLongPress: (id: string) => void;
   onMoveRecipe: (siblings: string[], id: string, delta: -1 | 1) => void;
@@ -386,7 +389,12 @@ function RecipeList({
       {sections.map((section) => {
         const fi = section.folderId ? folderIds.indexOf(section.folderId) : -1;
         return (
-          <details key={section.key} open className="group">
+          <details
+            key={section.key}
+            open={!collapsed.includes(section.key)}
+            onToggle={(e) => onToggleSection(section.key, e.currentTarget.open)}
+            className="group"
+          >
             <summary
               className={`flex cursor-pointer list-none items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-neutral-400 transition-colors hover:text-neutral-200 ${focusRing} [&::-webkit-details-marker]:hidden`}
             >
@@ -605,17 +613,21 @@ function PanelFooter({
 function RecipeActionSheet({
   name,
   builtin,
+  isStart,
   onEdit,
   onDelete,
   onClose,
-  onMove
+  onMove,
+  onToggleStart,
 }: {
   name: string;
   builtin: boolean;
+  isStart: boolean;
   onEdit: () => void;
   onDelete: () => void;
   onClose: () => void;
-  onMove: () => void
+  onMove: () => void;
+  onToggleStart: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
 
@@ -682,6 +694,9 @@ function RecipeActionSheet({
             </button>
             <button type="button" onClick={onMove} className={`${rowClass} text-neutral-100 hover:bg-white/10`}>
               Déplacer vers un dossier
+            </button>
+            <button type="button" onClick={onToggleStart} className={`${rowClass} text-neutral-100 hover:bg-white/10`}>
+              {isStart ? "Ne plus choisir comme page de départ" : "Choisir comme page de départ"}
             </button>
             <button
               type="button"
@@ -772,7 +787,13 @@ function VariantChips({
 
 const LABEL_GAP = 4; // minimum space between two labels, in px
 
-type SizerRow = { key: string; text: string; quantity?: string; note: boolean };
+type SizerRow = {
+  key: string;
+  text: string;
+  quantity?: string;
+  optional?: boolean;
+  note: boolean;
+};
 
 type LabelItem = {
   key: string;
@@ -781,6 +802,7 @@ type LabelItem = {
   delay: number;
   text: string;
   quantity?: string;
+  optional?: boolean;
 };
 
 function sameHeights(a: Record<string, number>, b: Record<string, number>) {
@@ -912,6 +934,7 @@ function GlassLabels({
       delay: timings[i].delay,
       text: bar.name,
       quantity: bar.quantity,
+      optional: bar.optional,
     })),
     ...layout.notes.map((note) => {
       // An action shows up once the layer right under it is full
@@ -962,6 +985,7 @@ function GlassLabels({
               style={{ paddingLeft: textStart }}
             >
               {r.text}
+              {r.optional && <span className="ml-1.5">(optionnel)</span>}
               {r.quantity && <span className="ml-1.5">{r.quantity}</span>}
             </div>
           )
@@ -1016,6 +1040,9 @@ function GlassLabels({
           }}
         >
           {item.text}
+          {item.optional && (
+            <span className="ml-1.5 whitespace-nowrap text-neutral-500">(optionnel)</span>
+          )}
           {item.quantity && (
             // nowrap: "2 cl" always stays together on one line
             <span className="ml-1.5 whitespace-nowrap text-neutral-400">
@@ -1075,8 +1102,13 @@ export default function CocktailExplorer() {
     return [...found];
   }, [data]);
 
-  // Falls back to the first recipe when nothing is selected or the selected one was deleted
-  const cocktailId = data.cocktails[selectedId] ? selectedId : (cocktailIds[0] ?? "");
+  // Falls back to the starting recipe, then to the first one, when nothing is selected
+  // or the selected one was deleted
+  const startId =
+    custom.startId && data.cocktails[custom.startId] ? custom.startId : null;
+  const cocktailId = data.cocktails[selectedId]
+    ? selectedId
+    : (startId ?? cocktailIds[0] ?? "");
 
   const compact = mainWidth !== null && mainWidth < COMPACT_BELOW;
   const m = compact ? compactMetrics(mainWidth ?? COMPACT_BELOW, mainHeight) : REGULAR;
@@ -1084,7 +1116,8 @@ export default function CocktailExplorer() {
   const cocktail = data.cocktails[cocktailId] ?? NO_RECIPE;
   const variantEntries = Object.entries(cocktail.variants ?? {});
   const hasVariants = variantEntries.length > 0;
-  const { name, steps } = resolveVariant(cocktail, variantId);
+  // description: the variant's own one, or the recipe's when the variant has none
+  const { name, steps, description } = resolveVariant(cocktail, variantId);
 
   const glassH = m.glassH;
   const layout = buildLayout(steps, data.ingredients, glassH);
@@ -1158,6 +1191,7 @@ export default function CocktailExplorer() {
         key: `bar-${id ?? "base"}-${b.key}`,
         text: b.name,
         quantity: b.quantity,
+        optional: b.optional,
         note: false,
       })),
       ...l.notes.map((n) => ({
@@ -1209,6 +1243,7 @@ export default function CocktailExplorer() {
     update({
       ...custom,
       cocktails,
+      startId: custom.startId === id ? null : custom.startId,
       // A recipe from recipes.json can't be removed from the file, so it is hidden
       hidden:
         isBundled(id) && !custom.hidden.includes(id)
@@ -1220,6 +1255,24 @@ export default function CocktailExplorer() {
 
   function restoreDeleted() {
     update(restoreHiddenRecipes(custom));
+  }
+
+  function setStart(id: string | null) {
+    update({ ...custom, startId: id });
+    setSheetId(null);
+  }
+
+  // Remembers which sections of the list are folded. The browser also fires this event
+  // when a section is first drawn, so nothing is saved when the state already matches.
+  function setSectionOpen(key: string, open: boolean) {
+    const isCollapsed = custom.collapsed.includes(key);
+    if (open === !isCollapsed) return;
+    update({
+      ...custom,
+      collapsed: open
+        ? custom.collapsed.filter((k) => k !== key)
+        : [...custom.collapsed, key],
+    });
   }
 
   function updateOrg(next: Organisation) {
@@ -1382,6 +1435,8 @@ export default function CocktailExplorer() {
         cocktails={data.cocktails}
         activeId={cocktailId}
         organizing={organizing}
+        collapsed={custom.collapsed}
+        onToggleSection={setSectionOpen}
         onSelect={selectCocktail}
         onLongPress={setSheetId}
         onMoveRecipe={(siblings, id, delta) =>
@@ -1518,6 +1573,7 @@ export default function CocktailExplorer() {
           key={sheetId}
           name={data.cocktails[sheetId].name}
           builtin={isBundled(sheetId)}
+          isStart={sheetId === startId}
           onEdit={() => openEditor(sheetId)}
           onDelete={() => deleteRecipe(sheetId)}
           onClose={() => setSheetId(null)}
@@ -1525,6 +1581,7 @@ export default function CocktailExplorer() {
             setFolderDialog({ kind: "move", recipeId: sheetId });
             setSheetId(null);
           }}
+          onToggleStart={() => setStart(sheetId === startId ? null : sheetId)}
         />
       )}
 
@@ -1638,7 +1695,7 @@ export default function CocktailExplorer() {
               <CocktailTitle
                 name={name}
                 rating={cocktail.rating}
-                description={cocktail.description}
+                description={description}
                 compact
               />
               {hasVariants ? (
@@ -1671,7 +1728,7 @@ export default function CocktailExplorer() {
               <CocktailTitle
                 name={name}
                 rating={cocktail.rating}
-                description={cocktail.description}
+                description={description}
                 compact={false}
               />
             </div>

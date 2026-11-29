@@ -3,6 +3,7 @@ import {
   MAX_RATING,
   type Cocktail,
   type Ingredient,
+  type QuantityChange,
   type Recipes,
   type Step,
   type Variant,
@@ -114,6 +115,7 @@ function cleanStep(raw: unknown): Step | null {
       }
       if (typeof raw.unit === "string" && raw.unit) step.unit = raw.unit;
     }
+    if (raw.optional === true) step.optional = true;
     return step;
   }
 
@@ -132,6 +134,18 @@ function cleanSteps(raw: unknown): Step[] | null {
   return steps;
 }
 
+/** Null when it isn't a valid new amount (a "top" / "thin" layer, or a positive quantity). */
+function cleanQuantityChange(raw: unknown): QuantityChange | null {
+  if (!isRecord(raw)) return null;
+  if (raw.mode === "top" || raw.mode === "thin") return { mode: raw.mode };
+  if (typeof raw.quantity === "number" && Number.isFinite(raw.quantity) && raw.quantity > 0) {
+    const change: QuantityChange = { quantity: raw.quantity };
+    if (typeof raw.unit === "string" && raw.unit) change.unit = raw.unit;
+    return change;
+  }
+  return null;
+}
+
 /** The cleaned variant, or a message saying what is wrong with it. */
 function cleanVariant(raw: unknown): Variant | string {
   if (!isRecord(raw)) return "variante invalide";
@@ -139,6 +153,10 @@ function cleanVariant(raw: unknown): Variant | string {
 
   const variant: Variant = { name: raw.name.trim() };
   const where = `variante « ${variant.name} »`;
+
+  if (typeof raw.description === "string" && raw.description.trim()) {
+    variant.description = raw.description.trim().slice(0, MAX_DESCRIPTION);
+  }
 
   if (raw.replace !== undefined) {
     if (!isRecord(raw.replace)) return `${where} : remplacements invalides`;
@@ -150,6 +168,39 @@ function cleanVariant(raw: unknown): Variant | string {
       replace[from] = to;
     }
     variant.replace = replace;
+  }
+
+  if (raw.remove !== undefined) {
+    if (!Array.isArray(raw.remove)) return `${where} : retraits invalides`;
+    const remove: string[] = [];
+    for (const id of raw.remove) {
+      if (typeof id !== "string" || !id || FORBIDDEN_IDS.has(id)) {
+        return `${where} : retrait invalide`;
+      }
+      if (!remove.includes(id)) remove.push(id);
+    }
+    if (remove.length > 0) variant.remove = remove;
+  }
+
+  if (raw.quantities !== undefined) {
+    if (!isRecord(raw.quantities)) return `${where} : quantités invalides`;
+    const quantities: Record<string, QuantityChange> = {};
+    for (const [id, rawChange] of Object.entries(raw.quantities)) {
+      const change = cleanQuantityChange(rawChange);
+      if (FORBIDDEN_IDS.has(id) || !change) return `${where} : quantité invalide`;
+      quantities[id] = change;
+    }
+    if (Object.keys(quantities).length > 0) variant.quantities = quantities;
+  }
+
+  if (raw.order !== undefined) {
+    if (
+      !Array.isArray(raw.order) ||
+      !raw.order.every((n) => Number.isInteger(n) && n >= 0)
+    ) {
+      return `${where} : ordre invalide`;
+    }
+    if (raw.order.length > 0) variant.order = raw.order as number[];
   }
 
   for (const key of ["add", "steps"] as const) {

@@ -10,14 +10,41 @@ export type Step =
       quantity?: number;
       unit?: string;
       mode?: StepMode;
+      /** An optional ingredient is shown with "(optionnel)" next to its name */
+      optional?: boolean;
     }
   | { type: "action"; action: string };
 
+/** A new amount for an ingredient of the recipe: a quantity (with its unit) or a "top" / "thin" layer. */
+export type QuantityChange = {
+  quantity?: number;
+  unit?: string;
+  mode?: StepMode;
+};
+
+/**
+ * A variant starts from the base recipe (or from its own `steps`, when given), then:
+ *   1. `quantities`: changes the amount of some ingredients (keyed by ingredient id)
+ *   2. `remove`: takes some ingredients out
+ *   3. `replace`: swaps an ingredient for another one (keyed by the ingredient replaced)
+ *   4. `add`: pours more steps (ingredients or actions) on top, at the end
+ *   5. `order`: reorders the resulting list of steps (see applyOrder)
+ * All the ids refer to the ingredients of the recipe the variant starts from.
+ */
 export type Variant = {
   name: string;
+  /** Short text shown under the name when this variant is selected */
+  description?: string;
   replace?: Record<string, string>;
+  remove?: string[];
+  quantities?: Record<string, QuantityChange>;
   add?: Step[];
   steps?: Step[];
+  /**
+   * New order of the steps once the changes above are applied: `order[n]` is the position,
+   * in that list, of the step that should come n-th.
+   */
+  order?: number[];
 };
 
 export type Cocktail = {
@@ -43,7 +70,35 @@ export const recipes = raw as unknown as Recipes;
 
 const warned = new Set<string>();
 
-/** Applies a variant (replace / add / full steps override) on top of the base cocktail. */
+const has = (obj: object, key: string) =>
+  Object.prototype.hasOwnProperty.call(obj, key);
+
+/**
+ * Puts `items` in the order given by `order` (positions in `items`). Tolerant on purpose:
+ * unknown or repeated positions are ignored, and items the order doesn't mention (for
+ * example a step added to the recipe after the variant was saved) go at the end.
+ */
+export function applyOrder<T>(items: T[], order?: number[]): T[] {
+  if (!order || order.length === 0) return items;
+  const seen = new Set<number>();
+  const out: T[] = [];
+  for (const i of order) {
+    if (Number.isInteger(i) && i >= 0 && i < items.length && !seen.has(i)) {
+      seen.add(i);
+      out.push(items[i]);
+    }
+  }
+  items.forEach((item, i) => {
+    if (!seen.has(i)) out.push(item);
+  });
+  return out;
+}
+
+/**
+ * Applies a variant (quantities / remove / replace / add / order, or a full steps override) on top
+ * of the base cocktail. The description is the variant's own, or the recipe's when the
+ * variant has none.
+ */
 export function resolveVariant(cocktail: Cocktail, variantId?: string) {
   // A recipe without a "steps" array (a typo such as "step") shouldn't crash the page
   const baseSteps = cocktail.steps ?? [];
@@ -53,10 +108,39 @@ export function resolveVariant(cocktail: Cocktail, variantId?: string) {
   }
 
   const variant = variantId ? cocktail.variants?.[variantId] : undefined;
-  if (!variant) return { name: cocktail.name, steps: baseSteps };
+  if (!variant) {
+    return { name: cocktail.name, steps: baseSteps, description: cocktail.description };
+  }
 
   let steps = variant.steps ?? baseSteps;
 
+  // 1. New quantities
+  const quantities = variant.quantities;
+  if (quantities) {
+    steps = steps.map((s): Step => {
+      if (s.type !== "ingredient" || !has(quantities, s.ingredient)) return s;
+      const change = quantities[s.ingredient];
+      // What the change doesn't touch is kept (the "optional" flag)
+      const base = {
+        type: "ingredient" as const,
+        ingredient: s.ingredient,
+        ...(s.optional ? { optional: true } : {}),
+      };
+      if (change.mode) return { ...base, mode: change.mode };
+      if (change.quantity === undefined) return s;
+      return change.unit
+        ? { ...base, quantity: change.quantity, unit: change.unit }
+        : { ...base, quantity: change.quantity };
+    });
+  }
+
+  // 2. Removed ingredients
+  if (variant.remove && variant.remove.length > 0) {
+    const gone = new Set(variant.remove);
+    steps = steps.filter((s) => !(s.type === "ingredient" && gone.has(s.ingredient)));
+  }
+
+  // 3. Replaced ingredients
   const replace = variant.replace;
   if (replace) {
     steps = steps.map((s) =>
@@ -66,9 +150,17 @@ export function resolveVariant(cocktail: Cocktail, variantId?: string) {
     );
   }
 
+  // 4. Steps added at the end
   if (variant.add) steps = [...steps, ...variant.add];
 
-  return { name: variant.name, steps };
+  // 5. New order of the whole list
+  steps = applyOrder(steps, variant.order);
+
+  return {
+    name: variant.name,
+    steps,
+    description: variant.description || cocktail.description,
+  };
 }
 
 /* ---------- Glass layout ---------- */
@@ -90,6 +182,7 @@ export type Bar = {
   name: string;
   color: string;
   quantity?: string;
+  optional?: boolean;
   bottom: number;
   height: number;
 };
@@ -214,6 +307,7 @@ export function buildLayout(
               : step.quantity
                 ? `${step.quantity}${step.unit ? ` ${step.unit}` : ""}`
                 : undefined,
+        optional: step.optional || undefined,
         bottom: offset,
         height,
       });

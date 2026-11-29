@@ -4,9 +4,12 @@ import { useEffect, useState } from "react";
 import {
   MAX_DESCRIPTION,
   MAX_RATING,
+  applyOrder,
   type Cocktail,
   type Ingredient,
+  type QuantityChange,
   type Step,
+  type StepMode,
   type Variant,
 } from "../lib/recipes";
 import ColorPicker from "./ColorPicker";
@@ -21,7 +24,9 @@ const field =
 const smallLabel = "text-xs font-medium uppercase tracking-wide text-neutral-400";
 
 const NEW = "__new__"; // value of an ingredient <select> for "create a new ingredient"
-const STEP_REF = "step:"; // "replace" value for an ingredient that is created in this same form
+const STEP_REF = "step:"; // "from" value for an ingredient that is created in this same form
+const BASE_KEY = "b:"; // key of a step of the base recipe, in a variant's order
+const ADDED_KEY = "a:"; // key of a step added by the variant, in its order
 const UNITS = ["cl", "ml", "g", ""]; // "" = no unit
 const MODES = [
   ["quantity", "Quantité"],
@@ -37,6 +42,9 @@ const ACTION_SUGGESTIONS = [
   "Brûler",
 ];
 
+const has = (obj: object, key: string) =>
+  Object.prototype.hasOwnProperty.call(obj, key);
+
 /* ---------- Form state ---------- */
 
 /** An ingredient choice: an existing one, or a new one to create (name + color). */
@@ -46,16 +54,23 @@ type IngredientRef = {
   newColor: string;
 };
 
-/** One step of the form. Kept as strings so the inputs can be edited freely. */
-type Draft = IngredientRef & {
-  uid: string;
-  kind: "ingredient" | "action";
+/** An amount, kept as strings so the inputs can be edited freely. */
+type Amount = {
   /** "quantity" = an amount, "top" = fills a quarter of the glass, "thin" = a thin layer */
   mode: "quantity" | "top" | "thin";
   quantity: string;
   unit: string;
-  action: string;
 };
+
+/** One step of the form. */
+type Draft = IngredientRef &
+  Amount & {
+    uid: string;
+    kind: "ingredient" | "action";
+    action: string;
+    /** Shown with "(optionnel)" next to the ingredient's name */
+    optional: boolean;
+  };
 
 /** "Replace `from` with `ingredient`" in a variant. */
 type Replacement = IngredientRef & {
@@ -63,12 +78,31 @@ type Replacement = IngredientRef & {
   from: string; // ingredient id of the recipe, or STEP_REF + uid of a step with a new ingredient
 };
 
+/** "Take `from` out" in a variant. */
+type Removal = {
+  uid: string;
+  from: string;
+};
+
+/** "Change the amount of `from`" in a variant. */
+type QuantityEdit = Amount & {
+  uid: string;
+  from: string;
+};
+
 type VariantDraft = {
   uid: string;
   id?: string; // kept when editing an existing variant
   name: string;
+  description: string;
   replacements: Replacement[];
+  removals: Removal[];
+  changes: QuantityEdit[];
   added: Draft[]; // steps added at the end of the recipe
+  /** Step keys (BASE_KEY / ADDED_KEY + uid) in the order wanted; empty = natural order */
+  order: string[];
+  /** Order of a variant that redefines all the steps: kept as it is, not editable here */
+  storedOrder?: number[];
   stepsOverride?: Step[]; // a variant that redefines all the steps: kept, not editable here
 };
 
@@ -81,15 +115,16 @@ const blankRef = (): IngredientRef => ({
   newColor: "#cccccc",
 });
 
+const blankAmount = (): Amount => ({ mode: "quantity", quantity: "", unit: "cl" });
+
 function blank(kind: Draft["kind"]): Draft {
   return {
     uid: nextUid(),
     kind,
     ...blankRef(),
-    mode: "quantity",
-    quantity: "",
-    unit: "cl",
+    ...blankAmount(),
     action: "",
+    optional: false,
   };
 }
 
@@ -103,24 +138,56 @@ function toDrafts(steps: Step[]): Draft[] {
           mode: s.mode ?? "quantity",
           quantity: s.quantity !== undefined ? String(s.quantity) : "",
           unit: s.unit ?? (s.quantity !== undefined ? "" : "cl"),
+          optional: s.optional ?? false,
         }
   );
 }
 
-function toVariantDrafts(variants: Record<string, Variant>): VariantDraft[] {
-  return Object.entries(variants).map(([id, v]) => ({
-    uid: nextUid(),
-    id,
-    name: v.name,
-    replacements: Object.entries(v.replace ?? {}).map(([from, to]) => ({
+function toVariantDrafts(
+  variants: Record<string, Variant>,
+  baseDrafts: Draft[]
+): VariantDraft[] {
+  return Object.entries(variants).map(([id, v]) => {
+    const added = toDrafts(v.add ?? []);
+
+    // A stored order is a list of positions; the form keeps it as stable step keys
+    let order: string[] = [];
+    if (v.order && v.order.length > 0 && !v.steps) {
+      const gone = new Set(v.remove ?? []);
+      const keys = [
+        ...baseDrafts
+          .filter((d) => !(d.kind === "ingredient" && gone.has(d.ingredient)))
+          .map((d) => BASE_KEY + d.uid),
+        ...added.map((d) => ADDED_KEY + d.uid),
+      ];
+      order = applyOrder(keys, v.order);
+    }
+
+    return {
       uid: nextUid(),
-      from,
-      ...blankRef(),
-      ingredient: to,
-    })),
-    added: toDrafts(v.add ?? []),
-    stepsOverride: v.steps,
-  }));
+      id,
+      name: v.name,
+      description: v.description ?? "",
+      replacements: Object.entries(v.replace ?? {}).map(([from, to]) => ({
+        uid: nextUid(),
+        from,
+        ...blankRef(),
+        ingredient: to,
+      })),
+      removals: (v.remove ?? []).map((from) => ({ uid: nextUid(), from })),
+      changes: Object.entries(v.quantities ?? {}).map(([from, c]) => ({
+        uid: nextUid(),
+        from,
+        mode: c.mode ?? "quantity",
+        quantity: c.quantity !== undefined ? String(c.quantity) : "",
+        unit: c.unit ?? (c.quantity !== undefined ? "" : "cl"),
+      })),
+      added,
+      order,
+      storedOrder: v.steps ? v.order : undefined,
+      stepsOverride: v.steps,
+    };
+  });
 }
 
 /* ---------- Turning the form into a recipe ---------- */
@@ -146,43 +213,77 @@ function resolveIngredient(ref: IngredientRef, ctx: BuildContext, label: string)
   return id;
 }
 
+/** The id of the recipe ingredient that a variant changes (replaces, removes, re-doses). */
+function resolveFrom(
+  from: string,
+  label: string,
+  ctx: BuildContext,
+  baseIds: Set<string>,
+  ingredients: Record<string, Ingredient>
+): string {
+  if (!from) throw new FormError(`${label} : choisissez l’ingrédient concerné.`);
+  if (from.startsWith(STEP_REF)) {
+    const id = ctx.stepIds.get(from.slice(STEP_REF.length));
+    if (!id) throw new FormError(`${label} : l’ingrédient concerné n’existe plus.`);
+    return id;
+  }
+  if (!baseIds.has(from)) {
+    throw new FormError(
+      `${label} : « ${ingredients[from]?.name ?? from} » n’est plus dans la recette.`
+    );
+  }
+  return from;
+}
+
+/** Reads an amount: a layer mode, a quantity with its unit, or nothing (no quantity given). */
+function parseAmount(
+  a: Amount,
+  label: string
+): { mode?: StepMode; quantity?: number; unit?: string } {
+  if (a.mode !== "quantity") return { mode: a.mode };
+  const raw = a.quantity.trim().replace(",", ".");
+  if (!raw) return {};
+  const quantity = Number(raw);
+  if (!Number.isFinite(quantity) || quantity <= 0) {
+    throw new FormError(`${label} : quantité invalide.`);
+  }
+  return a.unit ? { quantity, unit: a.unit } : { quantity };
+}
+
+/** A built step, with the uid of the form step it comes from. */
+type Built = { uid: string; step: Step };
+
 function buildSteps(
   drafts: Draft[],
   ctx: BuildContext,
   labelOf: (index: number) => string
-): Step[] {
-  const steps: Step[] = [];
+): Built[] {
+  const built: Built[] = [];
 
   drafts.forEach((d, i) => {
     const label = labelOf(i);
 
     if (d.kind === "action") {
       const action = d.action.trim();
-      if (action) steps.push({ type: "action", action });
+      if (action) built.push({ uid: d.uid, step: { type: "action", action } });
       return;
     }
 
     const ingredientId = resolveIngredient(d, ctx, label);
     ctx.stepIds.set(d.uid, ingredientId);
 
-    const step: Extract<Step, { type: "ingredient" }> = {
-      type: "ingredient",
-      ingredient: ingredientId,
-    };
-    const rawQuantity = d.mode === "quantity" ? d.quantity.trim().replace(",", ".") : "";
-    if (d.mode !== "quantity") step.mode = d.mode;
-    if (rawQuantity) {
-      const quantity = Number(rawQuantity);
-      if (!Number.isFinite(quantity) || quantity <= 0) {
-        throw new FormError(`${label} : quantité invalide.`);
-      }
-      step.quantity = quantity;
-      if (d.unit) step.unit = d.unit;
-    }
-    steps.push(step);
+    built.push({
+      uid: d.uid,
+      step: {
+        type: "ingredient",
+        ingredient: ingredientId,
+        ...parseAmount(d, label),
+        ...(d.optional ? { optional: true } : {}),
+      },
+    });
   });
 
-  return steps;
+  return built;
 }
 
 /* ---------- Small pieces ---------- */
@@ -288,6 +389,108 @@ function IngredientSelect({
         </div>
       )}
     </div>
+  );
+}
+
+/** Dropdown of the ingredients of the recipe, for a variant that replaces, removes or re-doses one. */
+function FromSelect({
+  value,
+  onChange,
+  fromOptions,
+  ingredients,
+  label,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  fromOptions: { value: string; label: string }[];
+  ingredients: Record<string, Ingredient>;
+  label: string;
+}) {
+  const stale = value !== "" && !fromOptions.some((o) => o.value === value);
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      aria-label={label}
+      className={field}
+    >
+      <option value="" disabled>
+        Choisir…
+      </option>
+      {fromOptions.map((o) => (
+        <option key={o.value} value={o.value}>
+          {o.label}
+        </option>
+      ))}
+      {stale && (
+        <option value={value}>
+          {ingredients[value]?.name ?? value} (n’est plus dans la recette)
+        </option>
+      )}
+    </select>
+  );
+}
+
+/** Quantity / "Compléter" / "Fine couche" picker, with the quantity and unit fields. */
+function AmountFields({
+  value,
+  onChange,
+  quantityPlaceholder = "Quantité (optionnel)",
+}: {
+  value: Amount;
+  onChange: (changes: Partial<Amount>) => void;
+  quantityPlaceholder?: string;
+}) {
+  return (
+    <>
+      <div role="group" aria-label="Mode de dosage" className="grid grid-cols-3 gap-1.5">
+        {MODES.map(([mode, label]) => (
+          <button
+            key={mode}
+            type="button"
+            aria-pressed={value.mode === mode}
+            onClick={() => onChange({ mode })}
+            className={`rounded-lg border px-1 py-2 text-sm transition-colors ${focusRing} ${
+              value.mode === mode
+                ? "border-white bg-white text-neutral-900"
+                : "border-white/25 text-neutral-300"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {value.mode === "quantity" ? (
+        <div className="flex items-center gap-2">
+          <input
+            value={value.quantity}
+            onChange={(e) => onChange({ quantity: e.target.value })}
+            inputMode="decimal"
+            placeholder={quantityPlaceholder}
+            aria-label="Quantité"
+            className={field}
+          />
+          <select
+            value={value.unit}
+            onChange={(e) => onChange({ unit: e.target.value })}
+            aria-label="Unité"
+            className={`${field} !w-28 shrink-0`}
+          >
+            {UNITS.map((u) => (
+              <option key={u} value={u}>
+                {u || "(aucune)"}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : (
+        <p className="text-xs text-neutral-500">
+          {value.mode === "top"
+            ? "Complète le verre : prend un quart du volume, le reste est réduit en proportion."
+            : "Une fine couche (sucre, zeste…), sans quantité."}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -397,53 +600,16 @@ function StepsEditor({
                     sorted={sorted}
                     label="Ingrédient"
                   />
-                  <div role="group" aria-label="Mode de dosage" className="grid grid-cols-3 gap-1.5">
-                    {MODES.map(([value, label]) => (
-                      <button
-                        key={value}
-                        type="button"
-                        aria-pressed={d.mode === value}
-                        onClick={() => patch(d.uid, { mode: value })}
-                        className={`rounded-lg border px-1 py-2 text-sm transition-colors ${focusRing} ${
-                          d.mode === value
-                            ? "border-white bg-white text-neutral-900"
-                            : "border-white/25 text-neutral-300"
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  {d.mode === "quantity" ? (
-                  <div className="flex items-center gap-2">
+                  <AmountFields value={d} onChange={(changes) => patch(d.uid, changes)} />
+                  <label className="flex cursor-pointer items-center gap-3 px-1 py-1 text-sm text-neutral-300">
                     <input
-                      value={d.quantity}
-                      onChange={(e) => patch(d.uid, { quantity: e.target.value })}
-                      inputMode="decimal"
-                      placeholder="Quantité (optionnel)"
-                      aria-label="Quantité"
-                      className={field}
+                      type="checkbox"
+                      checked={d.optional}
+                      onChange={(e) => patch(d.uid, { optional: e.target.checked })}
+                      className="h-5 w-5 shrink-0 accent-white"
                     />
-                    <select
-                      value={d.unit}
-                      onChange={(e) => patch(d.uid, { unit: e.target.value })}
-                      aria-label="Unité"
-                      className={`${field} !w-28 shrink-0`}
-                    >
-                      {UNITS.map((u) => (
-                        <option key={u} value={u}>
-                          {u || "(aucune)"}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  ) : (
-                    <p className="text-xs text-neutral-500">
-                      {d.mode === "top"
-                        ? "Complète le verre : prend un quart du volume, le reste est réduit en proportion."
-                        : "Une fine couche (sucre, zeste…), sans quantité."}
-                    </p>
-                  )}
+                    Ingrédient optionnel
+                  </label>
                 </div>
               )}
             </li>
@@ -471,10 +637,89 @@ function StepsEditor({
   );
 }
 
-/** One variant: a name, ingredient replacements, and steps added at the end. */
+/* ---------- Order of the steps of a variant ---------- */
+
+type PreviewEntry = { key: string; kind: "ingredient" | "action"; label: string };
+
+function amountText(a: Amount): string {
+  if (a.mode === "top") return "à compléter";
+  if (a.mode === "thin") return "fine couche";
+  const q = a.quantity.trim();
+  return q ? `${q}${a.unit ? ` ${a.unit}` : ""}` : "";
+}
+
+function ingredientName(ref: IngredientRef, ingredients: Record<string, Ingredient>): string {
+  if (ref.ingredient === NEW) return ref.newName.trim() || "Nouvel ingrédient";
+  return ingredients[ref.ingredient]?.name ?? ref.ingredient;
+}
+
+/**
+ * The steps of a variant as they will be poured, before any reordering: the steps of the
+ * recipe with the variant's removals, replacements and new quantities, then its added steps.
+ */
+function previewSteps(
+  baseDrafts: Draft[],
+  v: VariantDraft,
+  ingredients: Record<string, Ingredient>
+): PreviewEntry[] {
+  const entries: PreviewEntry[] = [];
+
+  for (const d of baseDrafts) {
+    const key = BASE_KEY + d.uid;
+    if (d.kind === "action") {
+      if (d.action.trim()) entries.push({ key, kind: "action", label: d.action.trim() });
+      continue;
+    }
+    if (!d.ingredient) continue;
+
+    const from = d.ingredient === NEW ? STEP_REF + d.uid : d.ingredient;
+    if (v.removals.some((r) => r.from === from)) continue;
+
+    const replacement = v.replacements.find((r) => r.from === from && r.ingredient);
+    const change = v.changes.find((c) => c.from === from);
+    const name = ingredientName(replacement ?? d, ingredients);
+    const amount = amountText(change ?? d);
+    entries.push({ key, kind: "ingredient", label: amount ? `${name} · ${amount}` : name });
+  }
+
+  for (const d of v.added) {
+    const key = ADDED_KEY + d.uid;
+    if (d.kind === "action") {
+      if (d.action.trim()) entries.push({ key, kind: "action", label: d.action.trim() });
+    } else if (d.ingredient) {
+      const name = ingredientName(d, ingredients);
+      const amount = amountText(d);
+      entries.push({ key, kind: "ingredient", label: amount ? `${name} · ${amount}` : name });
+    }
+  }
+
+  return entries;
+}
+
+/** Entries in the wanted order; the ones the order doesn't mention go at the end. */
+function sortByKeys<T extends { key: string }>(items: T[], order: string[]): T[] {
+  const byKey = new Map(items.map((item) => [item.key, item]));
+  const placed = new Set<string>();
+  const out: T[] = [];
+  for (const key of order) {
+    const item = byKey.get(key);
+    if (item && !placed.has(key)) {
+      placed.add(key);
+      out.push(item);
+    }
+  }
+  for (const item of items) if (!placed.has(item.key)) out.push(item);
+  return out;
+}
+
+/**
+ * One variant: a name, a description, and any mix of changed quantities, removed
+ * ingredients, replaced ingredients, steps added at the end, and a new order of the steps.
+ */
 function VariantCard({
   index,
   draft,
+  baseDrafts,
   onChange,
   onRemove,
   fromOptions,
@@ -484,6 +729,8 @@ function VariantCard({
 }: {
   index: number;
   draft: VariantDraft;
+  /** The steps of the base recipe, which the variant starts from */
+  baseDrafts: Draft[];
   onChange: (changes: Partial<VariantDraft>) => void;
   onRemove: () => void;
   fromOptions: { value: string; label: string }[];
@@ -497,6 +744,28 @@ function VariantCard({
         r.uid === uid ? { ...r, ...changes } : r
       ),
     });
+
+  const patchRemoval = (uid: string, changes: Partial<Removal>) =>
+    onChange({
+      removals: draft.removals.map((r) => (r.uid === uid ? { ...r, ...changes } : r)),
+    });
+
+  const patchChange = (uid: string, changes: Partial<QuantityEdit>) =>
+    onChange({
+      changes: draft.changes.map((c) => (c.uid === uid ? { ...c, ...changes } : c)),
+    });
+
+  const dashedButton = `rounded-lg border border-dashed border-white/30 py-3 text-base text-neutral-200 hover:bg-white/5 disabled:opacity-40 ${focusRing}`;
+
+  // The steps in the order they will be poured, and how to move one of them
+  const shown = sortByKeys(previewSteps(baseDrafts, draft, ingredients), draft.order);
+  const moveStep = (i: number, delta: -1 | 1) => {
+    const target = i + delta;
+    if (target < 0 || target >= shown.length) return;
+    const keys = shown.map((e) => e.key);
+    [keys[i], keys[target]] = [keys[target], keys[i]];
+    onChange({ order: keys });
+  };
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-white/15 bg-white/5 p-3">
@@ -517,63 +786,140 @@ function VariantCard({
         className={field}
       />
 
+      <textarea
+        value={draft.description}
+        onChange={(e) => onChange({ description: e.target.value })}
+        maxLength={MAX_DESCRIPTION}
+        rows={2}
+        placeholder="Description de la variante (optionnel)"
+        aria-label="Description de la variante"
+        className={`${field} resize-none`}
+      />
+
+      {/* Changed quantities */}
+      <div className="flex flex-col gap-2">
+        <span className="text-sm text-neutral-400">Quantités modifiées</span>
+
+        {draft.changes.map((c) => (
+          <div
+            key={c.uid}
+            className="flex flex-col gap-2 rounded-lg border border-white/10 bg-black/20 p-2.5"
+          >
+            <div className="flex items-center gap-2">
+              <FromSelect
+                value={c.from}
+                onChange={(from) => patchChange(c.uid, { from })}
+                fromOptions={fromOptions}
+                ingredients={ingredients}
+                label="Ingrédient dont la quantité change"
+              />
+              <IconButton
+                label="Supprimer le changement de quantité"
+                path="M6 6l12 12M18 6L6 18"
+                onClick={() =>
+                  onChange({ changes: draft.changes.filter((x) => x.uid !== c.uid) })
+                }
+              />
+            </div>
+            <AmountFields
+              value={c}
+              onChange={(changes) => patchChange(c.uid, changes)}
+              quantityPlaceholder="Nouvelle quantité"
+            />
+          </div>
+        ))}
+
+        <button
+          type="button"
+          onClick={() =>
+            onChange({
+              changes: [...draft.changes, { uid: nextUid(), from: "", ...blankAmount() }],
+            })
+          }
+          disabled={fromOptions.length === 0}
+          className={dashedButton}
+        >
+          ＋ Quantité
+        </button>
+      </div>
+
+      {/* Removed ingredients */}
+      <div className="flex flex-col gap-2">
+        <span className="text-sm text-neutral-400">Ingrédients retirés</span>
+
+        {draft.removals.map((r) => (
+          <div key={r.uid} className="flex items-center gap-2">
+            <FromSelect
+              value={r.from}
+              onChange={(from) => patchRemoval(r.uid, { from })}
+              fromOptions={fromOptions}
+              ingredients={ingredients}
+              label="Ingrédient à retirer"
+            />
+            <IconButton
+              label="Supprimer le retrait"
+              path="M6 6l12 12M18 6L6 18"
+              onClick={() =>
+                onChange({ removals: draft.removals.filter((x) => x.uid !== r.uid) })
+              }
+            />
+          </div>
+        ))}
+
+        <button
+          type="button"
+          onClick={() =>
+            onChange({ removals: [...draft.removals, { uid: nextUid(), from: "" }] })
+          }
+          disabled={fromOptions.length === 0}
+          className={dashedButton}
+        >
+          ＋ Retrait
+        </button>
+      </div>
+
+      {/* Replaced ingredients */}
       <div className="flex flex-col gap-2">
         <span className="text-sm text-neutral-400">Ingrédients remplacés</span>
 
-        {draft.replacements.map((r) => {
-          const stale = r.from !== "" && !fromOptions.some((o) => o.value === r.from);
-          return (
-            <div
-              key={r.uid}
-              className="flex flex-col gap-2 rounded-lg border border-white/10 bg-black/20 p-2.5"
-            >
-              <div className="flex items-center gap-2">
-                <span className={`w-14 shrink-0 ${smallLabel}`}>Retirer</span>
-                <select
-                  value={r.from}
-                  onChange={(e) => patchReplacement(r.uid, { from: e.target.value })}
-                  aria-label="Ingrédient à remplacer"
-                  className={field}
-                >
-                  <option value="" disabled>
-                    Choisir…
-                  </option>
-                  {fromOptions.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                  {stale && (
-                    <option value={r.from}>
-                      {ingredients[r.from]?.name ?? r.from} (n’est plus dans la recette)
-                    </option>
-                  )}
-                </select>
-                <IconButton
-                  label="Supprimer le remplacement"
-                  path="M6 6l12 12M18 6L6 18"
-                  onClick={() =>
-                    onChange({
-                      replacements: draft.replacements.filter((x) => x.uid !== r.uid),
-                    })
-                  }
+        {draft.replacements.map((r) => (
+          <div
+            key={r.uid}
+            className="flex flex-col gap-2 rounded-lg border border-white/10 bg-black/20 p-2.5"
+          >
+            <div className="flex items-center gap-2">
+              <span className={`w-14 shrink-0 ${smallLabel}`}>Retirer</span>
+              <FromSelect
+                value={r.from}
+                onChange={(from) => patchReplacement(r.uid, { from })}
+                fromOptions={fromOptions}
+                ingredients={ingredients}
+                label="Ingrédient à remplacer"
+              />
+              <IconButton
+                label="Supprimer le remplacement"
+                path="M6 6l12 12M18 6L6 18"
+                onClick={() =>
+                  onChange({
+                    replacements: draft.replacements.filter((x) => x.uid !== r.uid),
+                  })
+                }
+              />
+            </div>
+            <div className="flex items-start gap-2">
+              <span className={`mt-3 w-14 shrink-0 ${smallLabel}`}>Mettre</span>
+              <div className="min-w-0 flex-1">
+                <IngredientSelect
+                  value={r}
+                  onChange={(changes) => patchReplacement(r.uid, changes)}
+                  ingredients={ingredients}
+                  sorted={sorted}
+                  label="Ingrédient de remplacement"
                 />
               </div>
-              <div className="flex items-start gap-2">
-                <span className={`mt-3 w-14 shrink-0 ${smallLabel}`}>Mettre</span>
-                <div className="min-w-0 flex-1">
-                  <IngredientSelect
-                    value={r}
-                    onChange={(changes) => patchReplacement(r.uid, changes)}
-                    ingredients={ingredients}
-                    sorted={sorted}
-                    label="Ingrédient de remplacement"
-                  />
-                </div>
-              </div>
             </div>
-          );
-        })}
+          </div>
+        ))}
 
         <button
           type="button"
@@ -586,7 +932,7 @@ function VariantCard({
             })
           }
           disabled={fromOptions.length === 0}
-          className={`rounded-lg border border-dashed border-white/30 py-3 text-base text-neutral-200 hover:bg-white/5 disabled:opacity-40 ${focusRing}`}
+          className={dashedButton}
         >
           ＋ Remplacement
         </button>
@@ -597,10 +943,13 @@ function VariantCard({
         )}
       </div>
 
+      {/* Added steps */}
       <div className="flex flex-col gap-2">
         <div>
-          <span className="text-sm text-neutral-400">Étapes ajoutées à la fin</span>
-          <p className="text-xs text-neutral-600">Versées par-dessus la recette de base.</p>
+          <span className="text-sm text-neutral-400">Ingrédients et actions ajoutés</span>
+          <p className="text-xs text-neutral-600">
+            Versés à la fin, par-dessus la recette de base.
+          </p>
         </div>
         <StepsEditor
           drafts={draft.added}
@@ -611,6 +960,57 @@ function VariantCard({
           nested
         />
       </div>
+
+      {/* Order of the steps */}
+      {!draft.stepsOverride && shown.length > 1 && (
+        <div className="flex flex-col gap-2">
+          <div>
+            <span className="text-sm text-neutral-400">Ordre des étapes</span>
+            <p className="text-xs text-neutral-600">
+              La première ligne est versée en premier (bas du verre). Cela ne change pas
+              la recette de base.
+            </p>
+          </div>
+          <ol className="flex flex-col gap-1.5">
+            {shown.map((e, i) => (
+              <li
+                key={e.key}
+                className="flex items-center gap-1 rounded-lg border border-white/10 bg-black/20 pl-3"
+              >
+                <span className="w-5 shrink-0 text-xs text-neutral-500">{i + 1}</span>
+                <span
+                  className={`min-w-0 flex-1 truncate text-sm ${
+                    e.kind === "action" ? "italic text-neutral-400" : "text-neutral-100"
+                  }`}
+                >
+                  {e.label}
+                </span>
+                <IconButton
+                  label={`Monter « ${e.label} »`}
+                  path="M6 15l6-6 6 6"
+                  onClick={() => moveStep(i, -1)}
+                  disabled={i === 0}
+                />
+                <IconButton
+                  label={`Descendre « ${e.label} »`}
+                  path="M6 9l6 6 6-6"
+                  onClick={() => moveStep(i, 1)}
+                  disabled={i === shown.length - 1}
+                />
+              </li>
+            ))}
+          </ol>
+          {draft.order.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onChange({ order: [] })}
+              className={`rounded-md py-2 text-sm text-neutral-400 hover:text-neutral-200 ${focusRing}`}
+            >
+              Rétablir l’ordre d’origine
+            </button>
+          )}
+        </div>
+      )}
 
       {draft.stepsOverride && (
         <p className="text-xs text-neutral-500">
@@ -659,12 +1059,12 @@ export default function RecipeEditor({
     initial?.steps?.length ? toDrafts(initial.steps) : [blank("ingredient")]
   );
   const [variants, setVariants] = useState<VariantDraft[]>(() =>
-    initial?.variants ? toVariantDrafts(initial.variants) : []
+    initial?.variants ? toVariantDrafts(initial.variants, drafts) : []
   );
   const [error, setError] = useState<string | null>(null);
 
   useBackHandler(true, onCancel);
-  
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onCancel();
@@ -677,7 +1077,7 @@ export default function RecipeEditor({
     a[1].name.localeCompare(b[1].name, "fr")
   );
 
-  // The ingredients of the recipe, which a variant can replace
+  // The ingredients of the recipe, which a variant can replace, remove or re-dose
   const fromOptions: { value: string; label: string }[] = [];
   {
     const seen = new Set<string>();
@@ -724,7 +1124,8 @@ export default function RecipeEditor({
         stepIds: new Map(),
       };
 
-      const steps = buildSteps(drafts, ctx, (i) => `Étape ${i + 1}`);
+      const builtBase = buildSteps(drafts, ctx, (i) => `Étape ${i + 1}`);
+      const steps = builtBase.map((b) => b.step);
       if (!steps.some((s) => s.type === "ingredient")) {
         throw new FormError("Ajoutez au moins un ingrédient.");
       }
@@ -742,29 +1143,82 @@ export default function RecipeEditor({
         const replace: Record<string, string> = {};
         v.replacements.forEach((r, j) => {
           const label = `${named}, remplacement ${j + 1}`;
-          if (!r.from) throw new FormError(`${label} : choisissez l’ingrédient à retirer.`);
-
-          let fromId = r.from;
-          if (fromId.startsWith(STEP_REF)) {
-            const id = ctx.stepIds.get(fromId.slice(STEP_REF.length));
-            if (!id) throw new FormError(`${label} : l’ingrédient à retirer n’existe plus.`);
-            fromId = id;
-          } else if (!baseIds.has(fromId)) {
-            throw new FormError(
-              `${label} : « ${ingredients[fromId]?.name ?? fromId} » n’est plus dans la recette.`
-            );
+          const fromId = resolveFrom(r.from, label, ctx, baseIds, ingredients);
+          if (has(replace, fromId)) {
+            throw new FormError(`${label} : cet ingrédient est déjà remplacé.`);
           }
           replace[fromId] = resolveIngredient(r, ctx, label);
         });
 
-        const add = buildSteps(v.added, ctx, (i) => `${named}, étape ${i + 1}`);
+        const remove: string[] = [];
+        v.removals.forEach((r, j) => {
+          const label = `${named}, retrait ${j + 1}`;
+          const fromId = resolveFrom(r.from, label, ctx, baseIds, ingredients);
+          if (remove.includes(fromId)) {
+            throw new FormError(`${label} : cet ingrédient est déjà retiré.`);
+          }
+          if (has(replace, fromId)) {
+            throw new FormError(`${label} : cet ingrédient est déjà remplacé.`);
+          }
+          remove.push(fromId);
+        });
+
+        const quantities: Record<string, QuantityChange> = {};
+        v.changes.forEach((c, j) => {
+          const label = `${named}, quantité ${j + 1}`;
+          const fromId = resolveFrom(c.from, label, ctx, baseIds, ingredients);
+          if (has(quantities, fromId)) {
+            throw new FormError(`${label} : la quantité de cet ingrédient est déjà modifiée.`);
+          }
+          if (remove.includes(fromId)) {
+            throw new FormError(`${label} : cet ingrédient est retiré.`);
+          }
+          const amount = parseAmount(c, label);
+          if (amount.quantity === undefined && amount.mode === undefined) {
+            throw new FormError(`${label} : indiquez la nouvelle quantité.`);
+          }
+          quantities[fromId] = amount;
+        });
+
+        const builtAdd = buildSteps(v.added, ctx, (i) => `${named}, étape ${i + 1}`);
+        const add = builtAdd.map((b) => b.step);
+
+        // Order: turned from step keys into positions in the list the variant produces
+        // (the recipe's steps minus the removed ones, then the added ones)
+        let order: number[] | undefined;
+        if (v.stepsOverride) {
+          order = v.storedOrder; // such a variant is kept as it is
+        } else {
+          const gone = new Set(remove);
+          const natural = [
+            ...builtBase
+              .filter((b) => !(b.step.type === "ingredient" && gone.has(b.step.ingredient)))
+              .map((b) => BASE_KEY + b.uid),
+            ...builtAdd.map((b) => ADDED_KEY + b.uid),
+          ];
+          const wanted = [...new Set([...v.order.filter((k) => natural.includes(k)), ...natural])];
+          const positions = wanted.map((k) => natural.indexOf(k));
+          if (positions.some((p, n) => p !== n)) order = positions;
+        }
 
         const variant: Variant = { name: variantName };
+        const variantDescription = v.description.trim();
+        if (variantDescription) variant.description = variantDescription;
         if (Object.keys(replace).length > 0) variant.replace = replace;
+        if (remove.length > 0) variant.remove = remove;
+        if (Object.keys(quantities).length > 0) variant.quantities = quantities;
         if (add.length > 0) variant.add = add;
         if (v.stepsOverride) variant.steps = v.stepsOverride;
-        if (!variant.replace && !variant.add && !variant.steps) {
-          throw new FormError(`${named} : ajoutez un remplacement ou une étape.`);
+        if (order && order.length > 0) variant.order = order;
+        if (
+          !variant.replace &&
+          !variant.remove &&
+          !variant.quantities &&
+          !variant.add &&
+          !variant.steps &&
+          !variant.order
+        ) {
+          throw new FormError(`${named} : ajoutez au moins une modification.`);
         }
 
         variantsOut[v.id ?? `variant-${ctx.stamp}-${k}`] = variant;
@@ -882,8 +1336,8 @@ export default function RecipeEditor({
             <div>
               <span className="text-sm text-neutral-400">Variantes</span>
               <p className="text-xs text-neutral-600">
-                Une variante reprend la recette en remplaçant des ingrédients et/ou en
-                ajoutant des étapes à la fin.
+                Une variante reprend la recette en modifiant des quantités, en retirant ou
+                en remplaçant des ingrédients, et/ou en ajoutant des étapes à la fin.
               </p>
             </div>
 
@@ -892,6 +1346,7 @@ export default function RecipeEditor({
                 key={v.uid}
                 index={k}
                 draft={v}
+                baseDrafts={drafts}
                 onChange={(changes) => patchVariant(v.uid, changes)}
                 onRemove={() => setVariants((list) => list.filter((x) => x.uid !== v.uid))}
                 fromOptions={fromOptions}
@@ -906,7 +1361,16 @@ export default function RecipeEditor({
               onClick={() =>
                 setVariants((list) => [
                   ...list,
-                  { uid: nextUid(), name: "", replacements: [], added: [] },
+                  {
+                    uid: nextUid(),
+                    name: "",
+                    description: "",
+                    replacements: [],
+                    removals: [],
+                    changes: [],
+                    added: [],
+                    order: [],
+                  },
                 ])
               }
               className={`rounded-lg border border-dashed border-white/30 py-3 text-base text-neutral-200 hover:bg-white/5 ${focusRing}`}
