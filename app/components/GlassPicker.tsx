@@ -13,7 +13,8 @@ const focusRing =
 
 function GlassIcon({ id }: { id: GlassId }) {
   const spec = GLASSES.find((g) => g.id === id)!;
-  const { rimW, bowlH, stemH, totalH } = glassGeometry(spec, 29, 100, 64);
+  // 44 = widest rim that fits the 48-wide viewBox with room for the stroke
+  const { rimW, bowlH, stemH, totalH } = glassGeometry(spec, 29, 44, 64);
   const paths = glassPaths(spec, rimW, bowlH, 2);
   return (
     <svg
@@ -42,14 +43,14 @@ export default function GlassPicker({
   onChange: (id: GlassId) => void;
 }) {
   return (
-    <div role="group" aria-label="Type de verre" className="grid grid-cols-3 gap-2">
+    <div role="group" aria-label="Type de verre" className="grid grid-cols-5 gap-1.5">
       {GLASSES.map((g) => (
         <button
           key={g.id}
           type="button"
           aria-pressed={value === g.id}
           onClick={() => onChange(g.id)}
-          className={`flex flex-col items-center gap-1 rounded-lg border px-1 py-2 text-xs transition-colors ${focusRing} ${
+          className={`flex flex-col items-center gap-1 rounded-lg border px-0.5 py-2 text-center text-[11px] leading-tight transition-colors ${focusRing} ${
             value === g.id
               ? "border-white bg-white text-neutral-900"
               : "border-white/25 text-neutral-300"

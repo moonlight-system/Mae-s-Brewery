@@ -129,13 +129,13 @@ export const GLASSES: GlassSpec[] = [
   { id: "highball", label: "Verre long", widthRatio: 1, heightRatio: 1, stemShare: 0, footRatio: 0, base: "flat", inset: () => 0 },
   { id: "rocks", label: "Verre court", widthRatio: 1.25, heightRatio: 0.6, stemShare: 0, footRatio: 0, base: "flat", inset: (t) => 0.04 * t },
   { id: "shot", label: "Shot", widthRatio: 1.35, heightRatio: 1, stemShare: 0, footRatio: 0, base: "flat", inset: (t) => 0.055 * t },
+  { id: "round", label: "Verre rond", widthRatio: 1, aspect: 0.85, heightRatio: 0.75, stemShare: 0, footRatio: 0, base: "point", inset: roundInset },
   { id: "flute", label: "Flûte", widthRatio: 0.7, heightRatio: 1, stemShare: 0.3, footRatio: 0.8, base: "point", inset: fluteInset },
   { id: "martini", label: "Martini", widthRatio: 1.5, heightRatio: 0.9, stemShare: 0.42, footRatio: 0.45, base: "point", inset: (t) => 0.5 * t },
   { id: "coupe", label: "Coupe", widthRatio: 1.5, heightRatio: 0.8, stemShare: 0.5, footRatio: 0.4, base: "point", inset: coupeInset },
   { id: "hurricane", label: "Tulipe", widthRatio: 1, aspect: 0.39, heightRatio: 1, stemShare: 0.426, footRatio: 0.71, foot: "triangle", base: "point", inset: tulipInset },
   { id: "cone", label: "Conique", widthRatio: 1, aspect: 0.3, heightRatio: 1, stemShare: 0.5, footRatio: 1.05, foot: "triangle", base: "point", inset: (t) => 0.5 * t },
   { id: "saucer", label: "Soucoupe", widthRatio: 1, aspect: 0.725, heightRatio: 0.8, stemShare: 0.677, footRatio: 0.73, foot: "triangle", base: "point", inset: saucerInset },
-  { id: "round", label: "Verre rond", widthRatio: 1, aspect: 0.85, heightRatio: 0.75, stemShare: 0, footRatio: 0, base: "point", inset: roundInset },
 ];
 
 const BY_ID = new Map(GLASSES.map((g) => [g.id, g]));

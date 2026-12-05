@@ -1,10 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Cocktail, Ingredient } from "../lib/recipes";
+import {
+  INGREDIENT_CATEGORIES,
+  categoryOf,
+  isCategoryId,
+  type Cocktail,
+  type Ingredient,
+  type IngredientCategory,
+} from "../lib/recipes";
 import { usedIngredientIds } from "../lib/customRecipes";
 import ColorPicker from "./ColorPicker";
 import Dialog from "./Dialog";
+import { CategoryField } from "./IngredientPicker";
 import { useBackHandler } from "../lib/backStack";
 
 const focusRing =
@@ -65,11 +73,29 @@ function IngredientRow({
           aria-label={`Nom de l’ingrédient ${ingredient.name}`}
           className="w-full rounded-md bg-transparent px-2 py-1 text-base text-neutral-100 focus:bg-[#171717] focus:outline-none focus:ring-1 focus:ring-white/40"
         />
-        <p className="px-2 text-xs text-neutral-500">
-          {usedBy.length === 0
-            ? "Non utilisé"
-            : `${usedBy.length} recette${usedBy.length > 1 ? "s" : ""}`}
-        </p>
+        <div className="flex items-center gap-2 px-1">
+          <select
+            value={categoryOf(id, ingredient)}
+            onChange={(e) => {
+              if (isCategoryId(e.target.value)) {
+                onSave(id, { ...ingredient, category: e.target.value });
+              }
+            }}
+            aria-label={`Catégorie de ${ingredient.name}`}
+            className="rounded-md border border-white/10 bg-[#171717] px-1.5 py-1 text-xs text-neutral-300 [color-scheme:dark] focus:border-white/40 focus:outline-none"
+          >
+            {INGREDIENT_CATEGORIES.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+          <span className="text-xs text-neutral-500">
+            {usedBy.length === 0
+              ? "Non utilisé"
+              : `${usedBy.length} recette${usedBy.length > 1 ? "s" : ""}`}
+          </span>
+        </div>
       </div>
       <button
         type="button"
@@ -116,6 +142,7 @@ export default function IngredientManager({
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState(NEW_COLOR);
+  const [newCategory, setNewCategory] = useState<IngredientCategory>("other");
   const [pendingId, setPendingId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -152,10 +179,11 @@ export default function IngredientManager({
   function addIngredient() {
     const name = newName.trim();
     if (!name) return;
-    onSave(null, { name, color: newColor });
+    onSave(null, { name, color: newColor, category: newCategory });
     setAdding(false);
     setNewName("");
     setNewColor(NEW_COLOR);
+    setNewCategory("other");
   }
 
   const pending = pendingId ? ingredients[pendingId] : undefined;
@@ -192,6 +220,7 @@ export default function IngredientManager({
                   className={field}
                 />
               </div>
+              <CategoryField value={newCategory} onChange={setNewCategory} />
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"

@@ -61,7 +61,35 @@ export type Cocktail = {
   variants?: Record<string, Variant>;
 };
 
-export type Ingredient = { name: string; color: string };
+/* ---------- Ingredient categories ---------- */
+
+export type IngredientCategory =
+  | "bitters"
+  | "alcohols"
+  | "liqueurs"
+  | "softs"
+  | "toppings"
+  | "other";
+
+/** In the order they are shown. */
+export const INGREDIENT_CATEGORIES: { id: IngredientCategory; label: string }[] = [
+  { id: "bitters", label: "Bitters" },
+  { id: "alcohols", label: "Alcools" },
+  { id: "liqueurs", label: "Liqueurs" },
+  { id: "softs", label: "Softs" },
+  { id: "toppings", label: "Toppings" },
+  { id: "other", label: "Autres" },
+];
+
+export const isCategoryId = (v: unknown): v is IngredientCategory =>
+  typeof v === "string" && INGREDIENT_CATEGORIES.some((c) => c.id === v);
+
+export type Ingredient = {
+  name: string;
+  color: string;
+  /** Group in the ingredient list. Without one, a built-in default is used, then "other". */
+  category?: IngredientCategory;
+};
 
 export type Recipes = {
   ingredients: Record<string, Ingredient>;
@@ -75,6 +103,51 @@ const warned = new Set<string>();
 
 const has = (obj: object, key: string) =>
   Object.prototype.hasOwnProperty.call(obj, key);
+
+/** Category of the ingredients that come with the app (used when none was chosen). */
+const DEFAULT_CATEGORY: Record<string, IngredientCategory> = {
+  alcohol: "alcohols",
+  vodka: "alcohols",
+  gin: "alcohols",
+  whiskey: "alcohols",
+  rhum: "alcohols",
+  cognac: "alcohols",
+  tequila: "alcohols",
+
+  "triple sec": "liqueurs",
+  limoncello: "liqueurs",
+  amaretto: "liqueurs",
+  "coffee liquor": "liqueurs",
+  "blackberry liquor": "liqueurs",
+  "peach liquor": "liqueurs",
+  "whiskey cream": "liqueurs",
+
+  "honey syrup": "softs",
+  "raspberry syrup": "softs",
+  ginger_beer: "softs",
+  "sparkling water": "softs",
+  "apple juice": "softs",
+  "orange juice": "softs",
+  "pineapple juice": "softs",
+  "cranberry juice": "softs",
+  "lime juice": "softs",
+
+  sugar: "toppings",
+  lime: "toppings",
+  "mint leaves": "toppings",
+
+  angostura: "bitters",
+  "rhubarb bitter": "bitters",
+
+  ice: "other",
+  "egg white": "other",
+};
+
+/** The category of an ingredient: the one chosen, else the built-in default, else "other". */
+export function categoryOf(id: string, ingredient?: Ingredient): IngredientCategory {
+  if (ingredient?.category && isCategoryId(ingredient.category)) return ingredient.category;
+  return has(DEFAULT_CATEGORY, id) ? DEFAULT_CATEGORY[id] : "other";
+}
 
 /**
  * Puts `items` in the order given by `order` (positions in `items`). Tolerant on purpose:

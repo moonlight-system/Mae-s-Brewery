@@ -1,6 +1,8 @@
 import {
   MAX_DESCRIPTION,
   MAX_RATING,
+  categoryOf,
+  isCategoryId,
   type Cocktail,
   type Ingredient,
   type QuantityChange,
@@ -65,7 +67,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 
 /* ---------- Export ---------- */
 
-/** The given recipes plus the ingredients they use, with their current names and colors. */
+/** The given recipes plus the ingredients they use, with their current names, colors and categories. */
 export function buildExport(recipes: Recipes, ids: string[]): ExportFile {
   const cocktails: Record<string, Cocktail> = {};
   const used = new Set<string>();
@@ -79,7 +81,10 @@ export function buildExport(recipes: Recipes, ids: string[]): ExportFile {
 
   const ingredients: Record<string, Ingredient> = {};
   for (const id of used) {
-    if (has(recipes.ingredients, id)) ingredients[id] = recipes.ingredients[id];
+    if (has(recipes.ingredients, id)) {
+      const ingredient = recipes.ingredients[id];
+      ingredients[id] = { ...ingredient, category: categoryOf(id, ingredient) };
+    }
   }
 
   return {
@@ -261,7 +266,9 @@ function cleanIngredient(raw: unknown): Ingredient | null {
     typeof raw.color === "string" && /^#[0-9a-f]{3,8}$/i.test(raw.color.trim())
       ? raw.color.trim()
       : PLACEHOLDER_COLOR;
-  return { name: raw.name.trim(), color };
+  const ingredient: Ingredient = { name: raw.name.trim(), color };
+  if (isCategoryId(raw.category)) ingredient.category = raw.category;
+  return ingredient;
 }
 
 /** Reads the text of a file: checks it, drops what isn't valid and says how much was dropped. */

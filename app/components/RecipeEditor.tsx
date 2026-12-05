@@ -7,12 +7,14 @@ import {
   applyOrder,
   type Cocktail,
   type Ingredient,
+  type IngredientCategory,
   type QuantityChange,
   type Step,
   type StepMode,
   type Variant,
 } from "../lib/recipes";
 import ColorPicker from "./ColorPicker";
+import IngredientPicker, { CategoryField, NEW_INGREDIENT } from "./IngredientPicker";
 import { useBackHandler } from "../lib/backStack";
 import GlassPicker from "./GlassPicker";
 import { defaultGlass, type GlassId } from "../lib/glasses";
@@ -25,7 +27,7 @@ const field =
 
 const smallLabel = "text-xs font-medium uppercase tracking-wide text-neutral-400";
 
-const NEW = "__new__"; // value of an ingredient <select> for "create a new ingredient"
+const NEW = NEW_INGREDIENT; // value of an ingredient choice for "create a new ingredient"
 const STEP_REF = "step:"; // "from" value for an ingredient that is created in this same form
 const BASE_KEY = "b:"; // key of a step of the base recipe, in a variant's order
 const ADDED_KEY = "a:"; // key of a step added by the variant, in its order
@@ -49,11 +51,12 @@ const has = (obj: object, key: string) =>
 
 /* ---------- Form state ---------- */
 
-/** An ingredient choice: an existing one, or a new one to create (name + color). */
+/** An ingredient choice: an existing one, or a new one to create (name + color + category). */
 type IngredientRef = {
   ingredient: string; // ingredient id, NEW, or "" when nothing is chosen yet
   newName: string;
   newColor: string;
+  newCategory: IngredientCategory;
 };
 
 /** An amount, kept as strings so the inputs can be edited freely. */
@@ -115,6 +118,7 @@ const blankRef = (): IngredientRef => ({
   ingredient: "",
   newName: "",
   newColor: "#cccccc",
+  newCategory: "other",
 });
 
 const blankAmount = (): Amount => ({ mode: "quantity", quantity: "", unit: "cl" });
@@ -211,7 +215,7 @@ function resolveIngredient(ref: IngredientRef, ctx: BuildContext, label: string)
   const name = ref.newName.trim();
   if (!name) throw new FormError(`${label} : donnez un nom au nouvel ingrédient.`);
   const id = `custom-${ctx.stamp}-${ctx.created++}`;
-  ctx.newIngredients[id] = { name, color: ref.newColor };
+  ctx.newIngredients[id] = { name, color: ref.newColor, category: ref.newCategory };
   return id;
 }
 
@@ -331,7 +335,10 @@ function IconButton({
   );
 }
 
-/** Dropdown of existing ingredients, with "new ingredient" (name + color) at the end. */
+/**
+ * A button that looks like the old dropdown. It opens the grouped ingredient list;
+ * "new ingredient" (name + color + category) is offered at the bottom of that list.
+ */
 function IngredientSelect({
   value,
   onChange,
@@ -345,8 +352,16 @@ function IngredientSelect({
   sorted: [string, Ingredient][];
   label: string;
 }) {
+  const [open, setOpen] = useState(false);
+
   const swatch =
     value.ingredient === NEW ? value.newColor : ingredients[value.ingredient]?.color;
+  const current =
+    value.ingredient === NEW
+      ? value.newName.trim() || "Nouvel ingrédient"
+      : value.ingredient
+        ? (ingredients[value.ingredient]?.name ?? value.ingredient)
+        : null;
 
   return (
     <div className="flex flex-col gap-2">
@@ -356,39 +371,64 @@ function IngredientSelect({
           style={{ backgroundColor: swatch ?? "transparent" }}
           aria-hidden="true"
         />
-        <select
-          value={value.ingredient}
-          onChange={(e) => onChange({ ingredient: e.target.value })}
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
           aria-label={label}
-          className={field}
+          aria-haspopup="dialog"
+          className={`${field} flex min-w-0 items-center justify-between gap-2 text-left ${focusRing}`}
         >
-          <option value="" disabled>
-            Choisir un ingrédient…
-          </option>
-          {sorted.map(([id, ing]) => (
-            <option key={id} value={id}>
-              {ing.name}
-            </option>
-          ))}
-          <option value={NEW}>＋ Nouvel ingrédient…</option>
-        </select>
+          <span className={`min-w-0 truncate ${current ? "" : "text-neutral-600"}`}>
+            {current ?? "Choisir un ingrédient…"}
+          </span>
+          <svg
+            viewBox="0 0 24 24"
+            className="h-4 w-4 shrink-0 text-neutral-400"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M6 9l6 6 6-6" />
+          </svg>
+        </button>
       </div>
 
       {value.ingredient === NEW && (
-        <div className="flex items-center gap-2">
-          <input
-            value={value.newName}
-            onChange={(e) => onChange({ newName: e.target.value })}
-            placeholder="Nom du nouvel ingrédient"
-            aria-label="Nom du nouvel ingrédient"
-            className={field}
+        <>
+          <div className="flex items-center gap-2">
+            <input
+              value={value.newName}
+              onChange={(e) => onChange({ newName: e.target.value })}
+              placeholder="Nom du nouvel ingrédient"
+              aria-label="Nom du nouvel ingrédient"
+              className={field}
+            />
+            <ColorPicker
+              value={value.newColor}
+              onChange={(color) => onChange({ newColor: color })}
+              label="Couleur du nouvel ingrédient"
+            />
+          </div>
+          <CategoryField
+            value={value.newCategory}
+            onChange={(category) => onChange({ newCategory: category })}
           />
-          <ColorPicker
-            value={value.newColor}
-            onChange={(color) => onChange({ newColor: color })}
-            label="Couleur du nouvel ingrédient"
-          />
-        </div>
+        </>
+      )}
+
+      {open && (
+        <IngredientPicker
+          sorted={sorted}
+          value={value.ingredient}
+          onSelect={(id) => {
+            onChange({ ingredient: id });
+            setOpen(false);
+          }}
+          onClose={() => setOpen(false)}
+        />
       )}
     </div>
   );
