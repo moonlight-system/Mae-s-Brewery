@@ -1,8 +1,8 @@
 import {
   MAX_DESCRIPTION,
   MAX_RATING,
-  categoryOf,
-  isCategoryId,
+  categoriesOf,
+  normalizeCategories,
   type Cocktail,
   type Ingredient,
   type QuantityChange,
@@ -83,7 +83,11 @@ export function buildExport(recipes: Recipes, ids: string[]): ExportFile {
   for (const id of used) {
     if (has(recipes.ingredients, id)) {
       const ingredient = recipes.ingredients[id];
-      ingredients[id] = { ...ingredient, category: categoryOf(id, ingredient) };
+      ingredients[id] = {
+        ...ingredient,
+        category: undefined, // the old single field is replaced by `categories`
+        categories: categoriesOf(id, ingredient),
+      };
     }
   }
 
@@ -233,7 +237,6 @@ function cleanCocktail(raw: unknown): Cocktail | string {
   if (typeof raw.description === "string" && raw.description.trim()) {
     cocktail.description = raw.description.trim().slice(0, MAX_DESCRIPTION);
   }
-  if (raw.type === "cocktail" || raw.type === "shot") cocktail.type = raw.type;
   if (isGlassId(raw.glass)) cocktail.glass = raw.glass;
   if (
     typeof raw.rating === "number" &&
@@ -267,7 +270,11 @@ function cleanIngredient(raw: unknown): Ingredient | null {
       ? raw.color.trim()
       : PLACEHOLDER_COLOR;
   const ingredient: Ingredient = { name: raw.name.trim(), color };
-  if (isCategoryId(raw.category)) ingredient.category = raw.category;
+  // The new `categories` array, or the old single `category` of an older export
+  const categories = normalizeCategories(
+    Array.isArray(raw.categories) ? raw.categories : [raw.category]
+  );
+  if (categories.length > 0) ingredient.categories = categories;
   return ingredient;
 }
 

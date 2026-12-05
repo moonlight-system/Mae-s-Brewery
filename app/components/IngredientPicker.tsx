@@ -3,7 +3,7 @@
 import { useState } from "react";
 import {
   INGREDIENT_CATEGORIES,
-  categoryOf,
+  categoriesOf,
   type Ingredient,
   type IngredientCategory,
 } from "../lib/recipes";
@@ -18,24 +18,36 @@ export const NEW_INGREDIENT = "__new__";
 const labelOf = (id: IngredientCategory) =>
   INGREDIENT_CATEGORIES.find((c) => c.id === id)?.label ?? id;
 
-/** Pick exactly one category (used when creating or editing an ingredient). */
+/** Pick one or several categories (at least one stays selected). */
 export function CategoryField({
   value,
   onChange,
+  small,
 }: {
-  value: IngredientCategory;
-  onChange: (category: IngredientCategory) => void;
+  value: IngredientCategory[];
+  onChange: (categories: IngredientCategory[]) => void;
+  small?: boolean;
 }) {
+  const toggle = (id: IngredientCategory) => {
+    if (value.includes(id)) {
+      if (value.length > 1) onChange(value.filter((c) => c !== id));
+    } else {
+      onChange([...value, id]);
+    }
+  };
+
   return (
-    <div role="group" aria-label="Catégorie" className="flex flex-wrap gap-1.5">
+    <div role="group" aria-label="Catégories" className="flex flex-wrap gap-1.5">
       {INGREDIENT_CATEGORIES.map((c) => (
         <button
           key={c.id}
           type="button"
-          aria-pressed={value === c.id}
-          onClick={() => onChange(c.id)}
-          className={`rounded-full border px-3 py-1.5 text-sm transition-colors ${focusRing} ${
-            value === c.id
+          aria-pressed={value.includes(c.id)}
+          onClick={() => toggle(c.id)}
+          className={`rounded-full border transition-colors ${focusRing} ${
+            small ? "px-2 py-1 text-xs" : "px-3 py-1.5 text-sm"
+          } ${
+            value.includes(c.id)
               ? "border-white bg-white text-neutral-900"
               : "border-white/25 text-neutral-300 hover:border-white/50"
           }`}
@@ -50,7 +62,8 @@ export function CategoryField({
 /**
  * List of ingredients to choose from. The buttons at the top work like a multiselect:
  * tap a category to show only that one, tap several to show all of them, tap again to
- * remove one. With nothing selected, every ingredient is shown.
+ * remove one. With nothing selected, every ingredient is shown. An ingredient that
+ * belongs to several categories is shown as soon as one of them is selected.
  */
 export default function IngredientPicker({
   sorted,
@@ -74,7 +87,9 @@ export default function IngredientPicker({
   const shown =
     active.length === 0
       ? sorted
-      : sorted.filter(([id, ing]) => active.includes(categoryOf(id, ing)));
+      : sorted.filter(([id, ing]) =>
+          categoriesOf(id, ing).some((c) => active.includes(c))
+        );
 
   return (
     <Dialog label="Choisir un ingrédient" onClose={onClose}>
@@ -119,8 +134,8 @@ export default function IngredientPicker({
               />
               <span className="min-w-0 flex-1 truncate">{ing.name}</span>
               {active.length !== 1 && (
-                <span className="shrink-0 text-xs text-neutral-500">
-                  {labelOf(categoryOf(id, ing))}
+                <span className="max-w-[40%] shrink-0 truncate text-xs text-neutral-500">
+                  {categoriesOf(id, ing).map(labelOf).join(" · ")}
                 </span>
               )}
             </button>

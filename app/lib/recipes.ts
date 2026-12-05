@@ -67,8 +67,10 @@ export type IngredientCategory =
   | "bitters"
   | "alcohols"
   | "liqueurs"
+  | "syrups"
   | "softs"
   | "toppings"
+  | "solids"
   | "other";
 
 /** In the order they are shown. */
@@ -76,18 +78,28 @@ export const INGREDIENT_CATEGORIES: { id: IngredientCategory; label: string }[] 
   { id: "bitters", label: "Bitters" },
   { id: "alcohols", label: "Alcools" },
   { id: "liqueurs", label: "Liqueurs" },
+  { id: "syrups", label: "Sirops" },
   { id: "softs", label: "Softs" },
   { id: "toppings", label: "Toppings" },
+  { id: "solids", label: "Solides" },
   { id: "other", label: "Autres" },
 ];
 
 export const isCategoryId = (v: unknown): v is IngredientCategory =>
   typeof v === "string" && INGREDIENT_CATEGORIES.some((c) => c.id === v);
 
+/** Keeps the valid category ids of a stored value, without duplicates. */
+export function normalizeCategories(raw: unknown): IngredientCategory[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter(isCategoryId))];
+}
+
 export type Ingredient = {
   name: string;
   color: string;
-  /** Group in the ingredient list. Without one, a built-in default is used, then "other". */
+  /** Groups in the ingredient list (several allowed). Without any, a built-in default is used, then "other". */
+  categories?: IngredientCategory[];
+  /** Older single-category field: still read for data saved before `categories` existed */
   category?: IngredientCategory;
 };
 
@@ -104,49 +116,51 @@ const warned = new Set<string>();
 const has = (obj: object, key: string) =>
   Object.prototype.hasOwnProperty.call(obj, key);
 
-/** Category of the ingredients that come with the app (used when none was chosen). */
-const DEFAULT_CATEGORY: Record<string, IngredientCategory> = {
-  alcohol: "alcohols",
-  vodka: "alcohols",
-  gin: "alcohols",
-  whiskey: "alcohols",
-  rhum: "alcohols",
-  cognac: "alcohols",
-  tequila: "alcohols",
+/** Categories of the ingredients that come with the app (used when none was chosen). */
+const DEFAULT_CATEGORY: Record<string, IngredientCategory[]> = {
+  alcohol: ["alcohols"],
+  vodka: ["alcohols"],
+  gin: ["alcohols"],
+  whiskey: ["alcohols"],
+  rhum: ["alcohols"],
+  cognac: ["alcohols"],
+  tequila: ["alcohols"],
 
-  "triple sec": "liqueurs",
-  limoncello: "liqueurs",
-  amaretto: "liqueurs",
-  "coffee liquor": "liqueurs",
-  "blackberry liquor": "liqueurs",
-  "peach liquor": "liqueurs",
-  "whiskey cream": "liqueurs",
+  "triple sec": ["liqueurs"],
+  limoncello: ["liqueurs"],
+  amaretto: ["liqueurs"],
+  "coffee liquor": ["liqueurs"],
+  "blackberry liquor": ["liqueurs"],
+  "peach liquor": ["liqueurs"],
+  "whiskey cream": ["liqueurs"],
 
-  "honey syrup": "softs",
-  "raspberry syrup": "softs",
-  ginger_beer: "softs",
-  "sparkling water": "softs",
-  "apple juice": "softs",
-  "orange juice": "softs",
-  "pineapple juice": "softs",
-  "cranberry juice": "softs",
-  "lime juice": "softs",
+  "honey syrup": ["syrups"],
+  "raspberry syrup": ["syrups"],
+  ginger_beer: ["softs"],
+  "sparkling water": ["softs"],
+  "apple juice": ["softs"],
+  "orange juice": ["softs"],
+  "pineapple juice": ["softs"],
+  "cranberry juice": ["softs"],
+  "lime juice": ["softs"],
 
-  sugar: "toppings",
-  lime: "toppings",
-  "mint leaves": "toppings",
+  sugar: ["toppings", "solids"],
+  lime: ["toppings", "solids"],
+  "mint leaves": ["toppings", "solids"],
+  ice: ["solids"],
 
-  angostura: "bitters",
-  "rhubarb bitter": "bitters",
+  angostura: ["bitters"],
+  "rhubarb bitter": ["bitters"],
 
-  ice: "other",
-  "egg white": "other",
+  "egg white": ["other"],
 };
 
-/** The category of an ingredient: the one chosen, else the built-in default, else "other". */
-export function categoryOf(id: string, ingredient?: Ingredient): IngredientCategory {
-  if (ingredient?.category && isCategoryId(ingredient.category)) return ingredient.category;
-  return has(DEFAULT_CATEGORY, id) ? DEFAULT_CATEGORY[id] : "other";
+/** The categories of an ingredient: the ones chosen, else the built-in default, else ["other"]. */
+export function categoriesOf(id: string, ingredient?: Ingredient): IngredientCategory[] {
+  const chosen = normalizeCategories(ingredient?.categories);
+  if (chosen.length > 0) return chosen;
+  if (ingredient?.category && isCategoryId(ingredient.category)) return [ingredient.category];
+  return has(DEFAULT_CATEGORY, id) ? DEFAULT_CATEGORY[id] : ["other"];
 }
 
 /**

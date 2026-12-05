@@ -3,8 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   INGREDIENT_CATEGORIES,
-  categoryOf,
-  isCategoryId,
+  categoriesOf,
   type Cocktail,
   type Ingredient,
   type IngredientCategory,
@@ -56,12 +55,14 @@ function IngredientRow({
   }
 
   return (
-    <li className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 p-2">
-      <ColorPicker
-        value={ingredient.color}
-        onChange={(color) => onSave(id, { ...ingredient, color })}
-        label={`Couleur de ${ingredient.name}`}
-      />
+    <li className="flex items-start gap-2 rounded-xl border border-white/10 bg-white/5 p-2">
+      <div className="pt-0.5">
+        <ColorPicker
+          value={ingredient.color}
+          onChange={(color) => onSave(id, { ...ingredient, color })}
+          label={`Couleur de ${ingredient.name}`}
+        />
+      </div>
       <div className="min-w-0 flex-1">
         <input
           value={name}
@@ -73,23 +74,14 @@ function IngredientRow({
           aria-label={`Nom de l’ingrédient ${ingredient.name}`}
           className="w-full rounded-md bg-transparent px-2 py-1 text-base text-neutral-100 focus:bg-[#171717] focus:outline-none focus:ring-1 focus:ring-white/40"
         />
-        <div className="flex items-center gap-2 px-1">
-          <select
-            value={categoryOf(id, ingredient)}
-            onChange={(e) => {
-              if (isCategoryId(e.target.value)) {
-                onSave(id, { ...ingredient, category: e.target.value });
-              }
-            }}
-            aria-label={`Catégorie de ${ingredient.name}`}
-            className="rounded-md border border-white/10 bg-[#171717] px-1.5 py-1 text-xs text-neutral-300 [color-scheme:dark] focus:border-white/40 focus:outline-none"
-          >
-            {INGREDIENT_CATEGORIES.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.label}
-              </option>
-            ))}
-          </select>
+        <div className="flex flex-col gap-1.5 px-1 pt-1">
+          <CategoryField
+            small
+            value={categoriesOf(id, ingredient)}
+            onChange={(categories) =>
+              onSave(id, { ...ingredient, category: undefined, categories })
+            }
+          />
           <span className="text-xs text-neutral-500">
             {usedBy.length === 0
               ? "Non utilisé"
@@ -142,8 +134,9 @@ export default function IngredientManager({
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState(NEW_COLOR);
-  const [newCategory, setNewCategory] = useState<IngredientCategory>("other");
+  const [newCategories, setNewCategories] = useState<IngredientCategory[]>(["other"]);
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [activeCategories, setActiveCategories] = useState<IngredientCategory[]>([]);
   const listRef = useRef<HTMLDivElement>(null);
 
   useBackHandler(true, onClose);
@@ -171,6 +164,19 @@ export default function IngredientManager({
     a[1].name.localeCompare(b[1].name, "fr")
   );
 
+  // With no category selected every ingredient is shown; otherwise those in at least one of them
+  const shown =
+    activeCategories.length === 0
+      ? sorted
+      : sorted.filter(([id, ingredient]) =>
+          categoriesOf(id, ingredient).some((c) => activeCategories.includes(c))
+        );
+
+  const toggleCategory = (c: IngredientCategory) =>
+    setActiveCategories((list) =>
+      list.includes(c) ? list.filter((x) => x !== c) : [...list, c]
+    );
+
   function startAdding() {
     setAdding(true);
     listRef.current?.scrollTo({ top: 0, behavior: "smooth" });
@@ -179,11 +185,12 @@ export default function IngredientManager({
   function addIngredient() {
     const name = newName.trim();
     if (!name) return;
-    onSave(null, { name, color: newColor, category: newCategory });
+    onSave(null, { name, color: newColor, categories: newCategories });
     setAdding(false);
     setNewName("");
     setNewColor(NEW_COLOR);
-    setNewCategory("other");
+    setNewCategories(["other"]);
+    setActiveCategories([]); // so the new ingredient isn't hidden by the filter
   }
 
   const pending = pendingId ? ingredients[pendingId] : undefined;
@@ -220,7 +227,7 @@ export default function IngredientManager({
                   className={field}
                 />
               </div>
-              <CategoryField value={newCategory} onChange={setNewCategory} />
+              <CategoryField value={newCategories} onChange={setNewCategories} />
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -241,8 +248,42 @@ export default function IngredientManager({
             </div>
           )}
 
+          <div
+            role="group"
+            aria-label="Filtrer par catégorie"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {INGREDIENT_CATEGORIES.map((c) => {
+              const on = activeCategories.includes(c.id);
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => toggleCategory(c.id)}
+                  className={`rounded-full border px-3 py-1.5 text-sm transition-colors ${focusRing} ${
+                    on
+                      ? "border-white bg-white text-neutral-900"
+                      : "border-white/25 text-neutral-300 hover:border-white/50"
+                  }`}
+                >
+                  {c.label}
+                </button>
+              );
+            })}
+            {activeCategories.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveCategories([])}
+                className={`px-2 py-1 text-xs text-neutral-400 hover:text-neutral-200 ${focusRing}`}
+              >
+                Effacer
+              </button>
+            )}
+          </div>
+
           <ul className="flex flex-col gap-2">
-            {sorted.map(([id, ingredient]) => (
+            {shown.map(([id, ingredient]) => (
               <IngredientRow
                 key={id}
                 id={id}
@@ -254,8 +295,10 @@ export default function IngredientManager({
             ))}
           </ul>
 
-          {sorted.length === 0 && (
-            <p className="text-center text-neutral-500">Aucun ingrédient.</p>
+          {shown.length === 0 && (
+            <p className="text-center text-neutral-500">
+              {sorted.length === 0 ? "Aucun ingrédient." : "Aucun ingrédient dans ce filtre."}
+            </p>
           )}
 
           {canRestore && (

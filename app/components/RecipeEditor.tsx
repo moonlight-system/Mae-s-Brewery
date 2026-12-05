@@ -51,12 +51,12 @@ const has = (obj: object, key: string) =>
 
 /* ---------- Form state ---------- */
 
-/** An ingredient choice: an existing one, or a new one to create (name + color + category). */
+/** An ingredient choice: an existing one, or a new one to create (name + color + categories). */
 type IngredientRef = {
   ingredient: string; // ingredient id, NEW, or "" when nothing is chosen yet
   newName: string;
   newColor: string;
-  newCategory: IngredientCategory;
+  newCategories: IngredientCategory[];
 };
 
 /** An amount, kept as strings so the inputs can be edited freely. */
@@ -118,7 +118,7 @@ const blankRef = (): IngredientRef => ({
   ingredient: "",
   newName: "",
   newColor: "#cccccc",
-  newCategory: "other",
+  newCategories: ["other"],
 });
 
 const blankAmount = (): Amount => ({ mode: "quantity", quantity: "", unit: "cl" });
@@ -215,7 +215,7 @@ function resolveIngredient(ref: IngredientRef, ctx: BuildContext, label: string)
   const name = ref.newName.trim();
   if (!name) throw new FormError(`${label} : donnez un nom au nouvel ingrédient.`);
   const id = `custom-${ctx.stamp}-${ctx.created++}`;
-  ctx.newIngredients[id] = { name, color: ref.newColor, category: ref.newCategory };
+  ctx.newIngredients[id] = { name, color: ref.newColor, categories: ref.newCategories };
   return id;
 }
 
@@ -337,7 +337,7 @@ function IconButton({
 
 /**
  * A button that looks like the old dropdown. It opens the grouped ingredient list;
- * "new ingredient" (name + color + category) is offered at the bottom of that list.
+ * "new ingredient" (name + color + categories) is offered at the bottom of that list.
  */
 function IngredientSelect({
   value,
@@ -413,8 +413,8 @@ function IngredientSelect({
             />
           </div>
           <CategoryField
-            value={value.newCategory}
-            onChange={(category) => onChange({ newCategory: category })}
+            value={value.newCategories}
+            onChange={(categories) => onChange({ newCategories: categories })}
           />
         </>
       )}
