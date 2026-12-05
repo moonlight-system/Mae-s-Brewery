@@ -40,6 +40,14 @@ import {
 } from "../lib/organize";
 import FolderDialogs, { type FolderDialogState } from "./FolderDialogs";
 import IngredientFilter from "./IngredientFilter";
+import {
+  glassById,
+  glassGeometry,
+  glassOf,
+  glassPaths,
+  stemPath,
+  wallOffset,
+} from "../lib/glasses";
 
 
 const focusRing =
@@ -49,8 +57,6 @@ const focusRing =
 
 type Metrics = {
   tumblerW: number; // width of a cocktail glass
-  shotInset: number; // how much each side of a shot glass narrows from rim to base
-  shotBaseW: number; // width of the base of a shot glass
   glassH: number; // height of every glass
   corner: number; // radius of the bottom corners
   leader: number; // length of the line between the glass and a label
@@ -61,8 +67,6 @@ type Metrics = {
 // Wide screens (desktop, tablets in landscape)
 const REGULAR: Metrics = {
   tumblerW: 208,
-  shotInset: 16,
-  shotBaseW: 264,
   glassH: GLASS_PX,
   corner: 5,
   leader: 32,
@@ -73,8 +77,6 @@ const REGULAR: Metrics = {
 // Phones: a narrower, shorter glass so the labels fit beside it
 const COMPACT: Metrics = {
   tumblerW: 124,
-  shotInset: 9,
-  shotBaseW: 146,
   glassH: 360,
   corner: 4,
   leader: 18,
@@ -98,8 +100,6 @@ function compactMetrics(width: number, height: number | null): Metrics {
   return {
     ...COMPACT,
     tumblerW,
-    shotInset: Math.round(COMPACT.shotInset * k),
-    shotBaseW: Math.round(COMPACT.shotBaseW * k),
     leader: Math.round(COMPACT.leader * k),
     glassH,
   };
@@ -137,36 +137,6 @@ function useClientSize<T extends HTMLElement>() {
   }, []);
 
   return [ref, size] as const;
-}
-
-/**
- * Outline of the glass: open at the top, straight sides for a tumbler,
- * slightly slanted ones (a shallow V) for a shot glass.
- * `fill` is the same shape closed along the rim, used to clip the liquid.
- */
-function glassPaths(width: number, height: number, inset: number, r: number) {
-  const W = width;
-  const H = height;
-  const len = Math.hypot(inset, H);
-  const ux = inset / len;
-  const uy = H / len;
-  const f = (n: number) => n.toFixed(2);
-
-  const rightCorner = [W - inset, H];
-  const leftCorner = [inset, H];
-  const rightUp = [rightCorner[0] + r * ux, H - r * uy]; // just above the corner, on the right side
-  const rightIn = [rightCorner[0] - r, H]; // just inside the corner, on the base
-  const leftIn = [leftCorner[0] + r, H];
-  const leftUp = [leftCorner[0] - r * ux, H - r * uy];
-
-  const outline =
-    `M 0 0 L ${f(leftUp[0])} ${f(leftUp[1])} ` +
-    `Q ${f(leftCorner[0])} ${H} ${f(leftIn[0])} ${H} ` +
-    `L ${f(rightIn[0])} ${H} ` +
-    `Q ${f(rightCorner[0])} ${H} ${f(rightUp[0])} ${f(rightUp[1])} ` +
-    `L ${W} 0`;
-
-  return { outline, fill: `${outline} Z` };
 }
 
 /* ---------- Small components ---------- */
@@ -889,17 +859,23 @@ function GlassLabels({
   timings,
   m,
   compact,
-  inset,
+  bowlH,
+  totalH,
+  wallAt,
   sizerRows,
 }: {
   layout: GlassLayout;
   timings: { delay: number; duration: number }[];
   m: Metrics;
   compact: boolean;
-  inset: number;
+  /** Height of the part of the glass that holds liquid: labels point at it */
+  bowlH: number;
+  /** Height of the whole glass, stem included: labels may use that room */
+  totalH: number;
+  /** How far the glass wall is from the rim's edge at that depth, in px */
+  wallAt: (y: number) => number;
   sizerRows: SizerRow[];
 }) {
-  const glassH = m.glassH;
   const rootRef = useRef<HTMLDivElement>(null);
   const elements = useRef(new Map<string, HTMLElement>());
   const [heights, setHeights] = useState<Record<string, number>>({});
@@ -930,7 +906,7 @@ function GlassLabels({
     ...layout.bars.map((bar, i) => ({
       key: bar.key,
       note: false,
-      center: glassH - (bar.bottom + bar.height / 2),
+      center: bowlH - (bar.bottom + bar.height / 2),
       delay: timings[i].delay,
       text: bar.name,
       quantity: bar.quantity,
@@ -944,7 +920,7 @@ function GlassLabels({
       return {
         key: note.key,
         note: true,
-        center: glassH - note.bottom,
+        center: bowlH - note.bottom,
         delay: below >= 0 ? timings[below].delay + timings[below].duration : 0,
         text: note.text,
       };
@@ -958,13 +934,13 @@ function GlassLabels({
     items.map((item) => item.center),
     items.map((item) => heightOf(item.key)),
     -slack,
-    glassH + slack
+    totalH + slack
   );
 
   const textStart = m.leader + m.labelGap;
 
   return (
-    <div ref={rootRef} className="relative min-w-0" style={{ height: glassH }}>
+    <div ref={rootRef} className="relative min-w-0" style={{ height: totalH }}>
       {/* Invisible, zero-height copy of every label of the recipe and all its variants:
           it gives the column its natural width. A long action is capped so that it wraps
           instead of making the whole column (and the glass) wide. */}
@@ -996,12 +972,12 @@ function GlassLabels({
       <svg
         className="pointer-events-none absolute left-0 top-0 overflow-visible"
         width="1"
-        height={glassH}
+        height={totalH}
         aria-hidden="true"
       >
         {items.map((item, i) => {
           // How far the glass wall is from the column at that height (slanted for a shot)
-          const wall = inset * (item.center / glassH);
+          const wall = wallAt(item.center);
           const labelY = tops[i] + heightOf(item.key) / 2;
           return (
             <path
@@ -1119,19 +1095,25 @@ export default function CocktailExplorer() {
   // description: the variant's own one, or the recipe's when the variant has none
   const { name, steps, description } = resolveVariant(cocktail, variantId);
 
-  const glassH = m.glassH;
-  const layout = buildLayout(steps, data.ingredients, glassH);
-
-  const isShot = cocktail.type === "shot";
-  const inset = isShot ? m.shotInset : 0;
-  const glassW = isShot ? m.shotBaseW + 2 * m.shotInset : m.tumblerW;
-  const glass = glassPaths(glassW, glassH, inset, m.corner);
+  // The rim may take at most this much of the width: the labels need the rest
+  const maxRim = Math.round((mainWidth ?? 1024) * (compact ? 0.42 : 0.36));
+  const glassSpec = glassById(glassOf(cocktail));
+  const { rimW, bowlH, stemH, totalH } = glassGeometry(
+    glassSpec,
+    m.tumblerW,
+    maxRim,
+    m.glassH
+  );
+  const layout = buildLayout(steps, data.ingredients, bowlH);
+  const glass = glassPaths(glassSpec, rimW, bowlH, m.corner);
+  const wallAt = (y: number) =>
+    wallOffset(glassSpec, rimW, Math.min(1, Math.max(0, y / bowlH)));
 
   // Pouring order: a layer only starts once the one under it is full, and the time a
   // layer takes is proportional to its height (constant flow).
   let pouredMs = 0;
   const timings = layout.bars.map((bar) => {
-    const duration = Math.max(MIN_POUR_MS, (POUR_MS * bar.height) / glassH);
+    const duration = Math.max(MIN_POUR_MS, (POUR_MS * bar.height) / bowlH);
     const delay = pouredMs;
     pouredMs += duration;
     return { delay, duration };
@@ -1184,7 +1166,7 @@ export default function CocktailExplorer() {
     const l = buildLayout(
       resolveVariant(cocktail, id).steps,
       data.ingredients,
-      glassH
+      bowlH
     );
     return [
       ...l.bars.map((b) => ({
@@ -1356,13 +1338,10 @@ export default function CocktailExplorer() {
         className={`flex items-start justify-center ${compact ? "w-full" : ""}`}
       >
         {/* Glass */}
-        <div
-          className="relative shrink-0"
-          style={{ width: glassW, height: glassH }}
-        >
+        <div className="relative shrink-0" style={{ width: rimW, height: totalH }}>
           <div
-            className="absolute inset-0 bg-white/5"
-            style={{ clipPath: `path('${glass.fill}')` }}
+            className="absolute left-0 top-0 bg-white/5"
+            style={{ width: rimW, height: bowlH, clipPath: `path('${glass.fill}')` }}
           >
             {layout.bars.map((bar, i) => (
               <div
@@ -1377,18 +1356,20 @@ export default function CocktailExplorer() {
                 }}
               />
             ))}
-            {/* Reflection on the glass */}
-            <div
-              className="pointer-events-none absolute bottom-10 top-2 w-1.5 rounded-full bg-white/20"
-              style={{ left: inset + m.reflect }}
-            />
+            {/* Reflection: only on straight-walled glasses (it would be cut up on a V) */}
+            {glassSpec.base === "flat" && (
+              <div
+                className="pointer-events-none absolute bottom-10 top-2 w-1.5 rounded-full bg-white/20"
+                style={{ left: wallAt(bowlH) + m.reflect }}
+              />
+            )}
           </div>
 
-          {/* Glass wall, drawn over the liquid */}
+          {/* Glass wall and stem, drawn over the liquid */}
           <svg
             className="pointer-events-none absolute inset-0 overflow-visible"
-            width={glassW}
-            height={glassH}
+            width={rimW}
+            height={totalH}
             aria-hidden="true"
           >
             <path
@@ -1398,6 +1379,15 @@ export default function CocktailExplorer() {
               strokeWidth="2"
               strokeLinejoin="round"
             />
+            {stemH > 0 && (
+              <path
+                d={stemPath(glassSpec, rimW, bowlH, stemH)}
+                fill="rgba(255,255,255,0.06)"
+                stroke="rgba(255,255,255,0.3)"
+                strokeWidth="2"
+                strokeLinejoin="round"
+              />
+            )}
           </svg>
         </div>
 
@@ -1407,7 +1397,9 @@ export default function CocktailExplorer() {
           timings={timings}
           m={m}
           compact={compact}
-          inset={inset}
+          bowlH={bowlH}
+          totalH={totalH}
+          wallAt={wallAt}
           sizerRows={sizerRows}
         />
       </div>

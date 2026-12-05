@@ -9,6 +9,7 @@ import {
   type Variant,
 } from "./recipes";
 import { usedIngredientIds, type CustomData } from "./customRecipes";
+import { isGlassId } from "./glasses";
 
 /**
  * Export / import of recipes.
@@ -227,6 +228,8 @@ function cleanCocktail(raw: unknown): Cocktail | string {
   if (typeof raw.description === "string" && raw.description.trim()) {
     cocktail.description = raw.description.trim().slice(0, MAX_DESCRIPTION);
   }
+  if (raw.type === "cocktail" || raw.type === "shot") cocktail.type = raw.type;
+  if (isGlassId(raw.glass)) cocktail.glass = raw.glass;
   if (
     typeof raw.rating === "number" &&
     Number.isFinite(raw.rating) &&

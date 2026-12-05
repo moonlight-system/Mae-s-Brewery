@@ -1,4 +1,5 @@
 import raw from "../recipes.json";
+import type { GlassId } from "./glasses";
 
 /** "top": fills a quarter of the glass. "thin": a thin layer (sugar, zest...). */
 export type StepMode = "top" | "thin";
@@ -50,6 +51,8 @@ export type Variant = {
 export type Cocktail = {
   name: string;
   type?: "cocktail" | "shot";
+  /** Shape of the glass. Defaults to a highball (a small glass for shots). */
+  glass?: GlassId;
   /** Short text shown under the name */
   description?: string;
   /** Number of stars, between 0 and MAX_RATING */
@@ -201,28 +204,28 @@ export type GlassLayout = { height: number; bars: Bar[]; notes: Note[] };
  * Splits the glass height between the bars in proportion to their quantities.
  * A bar that would end up thinner than MIN_PX gets MIN_PX, and the others share what is left.
  */
-function proportionalHeights(weights: number[], glassHeight: number): number[] {
+function proportionalHeights(weights: number[], glassHeight: number, minBar: number): number[] {
   const bars = weights.map((w, i) => (w > 0 ? i : -1)).filter((i) => i >= 0);
   const fixed = new Set<number>();
 
   for (;;) {
     const free = bars.filter((i) => !fixed.has(i));
     if (free.length === 0) break;
-    const remaining = glassHeight - fixed.size * MIN_PX;
+    const remaining = glassHeight - fixed.size * minBar;
     const totalWeight = free.reduce((sum, i) => sum + weights[i], 0);
     const tooThin = free.filter(
-      (i) => (weights[i] / totalWeight) * remaining < MIN_PX
+      (i) => (weights[i] / totalWeight) * remaining < minBar
     );
     if (tooThin.length === 0) break;
     tooThin.forEach((i) => fixed.add(i));
   }
 
   const free = bars.filter((i) => !fixed.has(i));
-  const remaining = glassHeight - fixed.size * MIN_PX;
+  const remaining = glassHeight - fixed.size * minBar;
   const totalWeight = free.reduce((sum, i) => sum + weights[i], 0);
 
   return weights.map((w, i) =>
-    w <= 0 ? 0 : fixed.has(i) ? MIN_PX : (w / totalWeight) * remaining
+    w <= 0 ? 0 : fixed.has(i) ? minBar : (w / totalWeight) * remaining
   );
 }
 
@@ -232,7 +235,7 @@ type Kind = "none" | "normal" | StepMode;
  * "top" and "thin" layers get a fixed share of the glass; the other layers split what
  * is left in proportion to their quantities.
  */
-function barHeights(kinds: Kind[], weights: number[], glassHeight: number): number[] {
+function barHeights(kinds: Kind[], weights: number[], glassHeight: number, minBar: number): number[] {
   const out = kinds.map(() => 0);
   const fixedIdx: number[] = [];
   const normalIdx: number[] = [];
@@ -258,7 +261,7 @@ function barHeights(kinds: Kind[], weights: number[], glassHeight: number): numb
   }
 
   // Many "top" layers must not squeeze the other ones out
-  const room = Math.max(glassHeight - normalIdx.length * MIN_PX, glassHeight * 0.2);
+  const room = Math.max(glassHeight - normalIdx.length * minBar, glassHeight * 0.2);
   if (fixedTotal > room) {
     fixedIdx.forEach((i) => (out[i] *= room / fixedTotal));
     fixedTotal = room;
@@ -266,7 +269,8 @@ function barHeights(kinds: Kind[], weights: number[], glassHeight: number): numb
 
   const shared = proportionalHeights(
     kinds.map((k, i) => (k === "normal" ? weights[i] : 0)),
-    glassHeight - fixedTotal
+    glassHeight - fixedTotal,
+    minBar
   );
   normalIdx.forEach((i) => (out[i] = shared[i]));
   return out;
@@ -281,10 +285,15 @@ export function buildLayout(
   ingredients: Record<string, Ingredient>,
   glassHeight: number = GLASS_PX
 ): GlassLayout {
+  // MIN_PX keeps labels readable, but never ask for more than the glass can hold
+  const count = steps.filter((s) => s.type === "ingredient").length;
+  const minBar = Math.min(MIN_PX, glassHeight / Math.max(count, 1));
+
   const heights = barHeights(
     steps.map((s): Kind => (s.type === "ingredient" ? (s.mode ?? "normal") : "none")),
     steps.map((s) => (s.type === "ingredient" ? s.quantity || DEFAULT_CL : 0)),
-    glassHeight
+    glassHeight,
+    minBar
   );
 
   const bars: Bar[] = [];

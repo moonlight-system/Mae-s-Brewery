@@ -14,6 +14,8 @@ import {
 } from "../lib/recipes";
 import ColorPicker from "./ColorPicker";
 import { useBackHandler } from "../lib/backStack";
+import GlassPicker from "./GlassPicker";
+import { defaultGlass, type GlassId } from "../lib/glasses";
 
 const focusRing =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70";
@@ -1063,6 +1065,22 @@ export default function RecipeEditor({
   );
   const [error, setError] = useState<string | null>(null);
 
+  const [glass, setGlass] = useState<GlassId>(
+    initial?.glass ?? defaultGlass(initial?.type)
+  );
+
+  // Keep the two in step: a shot glass means a shot, and the other way round
+  function pickType(t: "cocktail" | "shot") {
+    setType(t);
+    if (t === "shot" && glass === "highball") setGlass("shot");
+    if (t === "cocktail" && glass === "shot") setGlass("highball");
+  }
+  function pickGlass(g: GlassId) {
+    setGlass(g);
+    if (g === "shot") setType("shot");
+    else if (type === "shot") setType("cocktail");
+  }
+
   useBackHandler(true, onCancel);
 
   useEffect(() => {
@@ -1232,6 +1250,7 @@ export default function RecipeEditor({
           description: description.trim() || undefined,
           rating: ratingValue,
           type,
+          glass: glass === defaultGlass(type) ? undefined : glass,
           steps,
           variants: Object.keys(variantsOut).length > 0 ? variantsOut : undefined,
         },
@@ -1303,7 +1322,7 @@ export default function RecipeEditor({
                   key={t}
                   type="button"
                   aria-pressed={type === t}
-                  onClick={() => setType(t)}
+                  onClick={() => pickType(t)}
                   className={`rounded-lg border py-2.5 text-base transition-colors ${focusRing} ${
                     type === t
                       ? "border-white bg-white text-neutral-900"
@@ -1314,6 +1333,11 @@ export default function RecipeEditor({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="text-sm text-neutral-400">Verre</span>
+            <GlassPicker value={glass} onChange={pickGlass} />
           </div>
 
           <div className="flex flex-col gap-2">
