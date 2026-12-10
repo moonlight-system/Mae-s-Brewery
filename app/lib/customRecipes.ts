@@ -15,6 +15,9 @@ import { EMPTY_ORG, cleanOrganisation, type Organisation } from "./organize";
  */
 const KEY = "maes-brewery:custom-recipes:v1";
 
+/** A recipe the user wants to make ("My bar" > shopping tab), optionally a given variant. */
+export type WishItem = { id: string; variant?: string };
+
 export type CustomData = {
   /** New recipes, plus edited copies of bundled ones (same id as the bundled recipe) */
   cocktails: Record<string, Cocktail>;
@@ -37,6 +40,10 @@ export type CustomData = {
   startId: string | null;
   /** Keys of the list sections (folder ids, "cocktails", "shots") that are folded */
   collapsed: string[];
+  /** "My bar": ids of the ingredients the user has at home */
+  pantry: string[];
+  /** "My bar": recipes the user wants to make, to work out what to buy */
+  wishlist: WishItem[];
 };
 
 export const EMPTY_CUSTOM: CustomData = {
@@ -49,6 +56,8 @@ export const EMPTY_CUSTOM: CustomData = {
   organisation: EMPTY_ORG,
   startId: null,
   collapsed: [],
+  pantry: [],
+  wishlist: [],
 };
 
 const FORBIDDEN = new Set(["__proto__", "constructor", "prototype"]);
@@ -60,6 +69,20 @@ function cleanCategories(raw: unknown): Record<string, Category> {
     if (FORBIDDEN.has(id)) continue;
     const label = (c as { label?: unknown } | null)?.label;
     if (typeof label === "string" && label.trim()) out[id] = { label: label.trim() };
+  }
+  return out;
+}
+
+function cleanWishlist(raw: unknown): WishItem[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: WishItem[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const { id, variant } = item as { id?: unknown; variant?: unknown };
+    if (typeof id !== "string" || !id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(typeof variant === "string" && variant ? { id, variant } : { id });
   }
   return out;
 }
@@ -85,6 +108,10 @@ export function loadCustom(): CustomData {
       collapsed: Array.isArray(parsed.collapsed)
         ? parsed.collapsed.filter((k): k is string => typeof k === "string")
         : [],
+      pantry: Array.isArray(parsed.pantry)
+        ? [...new Set(parsed.pantry.filter((k): k is string => typeof k === "string"))]
+        : [],
+      wishlist: cleanWishlist(parsed.wishlist),
     };
   } catch {
     return EMPTY_CUSTOM;
