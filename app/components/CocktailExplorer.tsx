@@ -32,8 +32,7 @@ import {
   type WishItem,
 } from "../lib/customRecipes";
 import { CategoriesContext } from "../lib/categories";
-import IngredientManager from "./IngredientManager";
-import MyBar from "./MyBar";
+import MyBar, { type MyBarTab } from "./MyBar";
 import RecipeEditor from "./RecipeEditor";
 import RecipeTransfer from "./RecipeTransfer";
 import UpdateBanner from "./UpdateBanner";
@@ -549,24 +548,6 @@ function FlaskIcon({ className }: { className?: string }) {
   );
 }
 
-/** Cocktail glass icon, used for the "My bar" button. */
-function BarIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      className={className}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M5 4h14l-7 8zM12 12v8M8 20h8" />
-    </svg>
-  );
-}
-
 /**
  * Bottom of the side panel: add a recipe, and bring back deleted built-in ones.
  * `onIngredients` adds an ingredients button (wide screens; on a phone it has its own button).
@@ -576,7 +557,6 @@ function PanelFooter({
   onRestore,
   canRestore,
   onIngredients,
-  onMyBar,
   onExport,
   onImport,
 }: {
@@ -584,7 +564,6 @@ function PanelFooter({
   onRestore: () => void;
   canRestore: boolean;
   onIngredients?: () => void;
-  onMyBar: () => void;
   onExport: () => void;
   onImport: () => void;
 }) {
@@ -607,14 +586,6 @@ function PanelFooter({
           <path d="M12 5v14M5 12h14" />
         </svg>
         Ajouter une recette
-      </button>
-      <button
-        type="button"
-        onClick={onMyBar}
-        className={`mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-white/25 px-4 py-3 text-base text-neutral-200 transition-colors hover:bg-white/5 ${focusRing}`}
-      >
-        <BarIcon className="h-5 w-5" />
-        Mon bar
       </button>
       {onIngredients && (
         <button
@@ -1126,8 +1097,8 @@ export default function CocktailExplorer() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [sheetId, setSheetId] = useState<string | null>(null); // long-press menu
   const [editor, setEditor] = useState<{ id: string | null } | null>(null); // null id = new recipe
-  const [ingredientsOpen, setIngredientsOpen] = useState(false);
-  const [myBarOpen, setMyBarOpen] = useState(false);
+  // "My bar" page (which also holds the ingredients): null = closed, otherwise the tab it opens on
+  const [myBarTab, setMyBarTab] = useState<MyBarTab | null>(null);
   const [transfer, setTransfer] = useState<"export" | "import" | null>(null);
   const [mainRef, mainSize] = useClientSize<HTMLElement>();
   const mainWidth = mainSize?.w ?? null;
@@ -1380,12 +1351,12 @@ export default function CocktailExplorer() {
   function openFromMyBar(id: string, variant?: string) {
     selectCocktail(id);
     setVariantId(variant);
-    setMyBarOpen(false);
+    setMyBarTab(null);
   }
 
-  function openMyBar() {
+  function openMyBar(tab: MyBarTab = "pantry") {
     setMenuOpen(false);
-    setMyBarOpen(true);
+    setMyBarTab(tab);
   }
 
   /* ----- Ingredient categories ----- */
@@ -1453,13 +1424,13 @@ export default function CocktailExplorer() {
 
   // Escape closes the phone menu (unless something else is on top of it)
   useEffect(() => {
-    if (!menuOpen || sheetId || editor || ingredientsOpen || myBarOpen) return;
+    if (!menuOpen || sheetId || editor || myBarTab) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setMenuOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [menuOpen, sheetId, editor, ingredientsOpen, myBarOpen]);
+  }, [menuOpen, sheetId, editor, myBarTab]);
 
   const display =
     cocktailIds.length === 0 ? (
@@ -1590,7 +1561,6 @@ export default function CocktailExplorer() {
       onAdd={() => openEditor(null)}
       onRestore={restoreDeleted}
       canRestore={custom.hidden.length > 0}
-      onMyBar={openMyBar}
       onExport={() => setTransfer("export")}
       onImport={() => setTransfer("import")}
     />
@@ -1601,8 +1571,7 @@ export default function CocktailExplorer() {
       onAdd={() => openEditor(null)}
       onRestore={restoreDeleted}
       canRestore={custom.hidden.length > 0}
-      onIngredients={() => setIngredientsOpen(true)}
-      onMyBar={openMyBar}
+      onIngredients={() => openMyBar("ingredients")}
       onExport={() => setTransfer("export")}
       onImport={() => setTransfer("import")}
     />
@@ -1634,8 +1603,8 @@ export default function CocktailExplorer() {
       <div className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+1rem)] z-30 flex gap-3 pl-[max(env(safe-area-inset-left,0px),1rem)] pr-[max(env(safe-area-inset-right,0px),1rem)] md:hidden">
         <button
           type="button"
-          onClick={() => setIngredientsOpen(true)}
-          aria-label="Ouvrir la gestion des ingrédients"
+          onClick={() => openMyBar("ingredients")}
+          aria-label="Ouvrir Mon bar, onglet ingrédients"
           className={`pointer-events-auto flex min-h-14 min-w-0 flex-1 items-center justify-center gap-2 rounded-full border border-white/15 bg-[#2a2a2a] px-3 text-neutral-100 shadow-lg shadow-black/50 active:bg-[#333] ${focusRing}`}
         >
           <FlaskIcon className="h-5 w-5 shrink-0" />
@@ -1736,36 +1705,30 @@ export default function CocktailExplorer() {
         />
       )}
 
-      {/* Ingredients page */}
-      {ingredientsOpen && (
-        <IngredientManager
-          ingredients={data.ingredients}
-          cocktails={data.cocktails}
-          customCategories={custom.categories}
-          hiddenCategoryCount={custom.hiddenCategories.length}
-          onRestoreCategories={restoreCategories}
-          canRestore={custom.hiddenIngredients.length > 0}
-          onSave={saveIngredient}
-          onDelete={deleteIngredient}
-          onRestore={restoreIngredients}
-          onAddCategory={addCategory}
-          onRenameCategory={renameCategory}
-          onDeleteCategory={deleteCategory}
-          onClose={() => setIngredientsOpen(false)}
-        />
-      )}
-
-      {/* My bar page */}
-      {myBarOpen && (
+      {/* My bar page (pantry, what I can make, shopping list, ingredients) */}
+      {myBarTab && (
         <MyBar
+          // Remount when reopened so it starts on the requested tab
+          key={myBarTab}
+          initialTab={myBarTab}
           ingredients={data.ingredients}
           cocktails={data.cocktails}
           pantry={custom.pantry}
           wishlist={custom.wishlist}
+          customCategories={custom.categories}
+          hiddenCategoryCount={custom.hiddenCategories.length}
+          canRestoreIngredients={custom.hiddenIngredients.length > 0}
           onPantry={setPantry}
           onWishlist={setWishlist}
+          onSaveIngredient={saveIngredient}
+          onDeleteIngredient={deleteIngredient}
+          onRestoreIngredients={restoreIngredients}
+          onAddCategory={addCategory}
+          onRenameCategory={renameCategory}
+          onDeleteCategory={deleteCategory}
+          onRestoreCategories={restoreCategories}
           onOpen={openFromMyBar}
-          onClose={() => setMyBarOpen(false)}
+          onClose={() => setMyBarTab(null)}
         />
       )}
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   categoriesOf,
   type Category,
@@ -13,7 +13,6 @@ import { useCategories } from "../lib/categories";
 import ColorPicker from "./ColorPicker";
 import Dialog from "./Dialog";
 import { CategoryField } from "./IngredientPicker";
-import { useBackHandler } from "../lib/backStack";
 
 const focusRing =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70";
@@ -22,6 +21,25 @@ const field =
   "w-full rounded-lg border border-white/15 bg-[#171717] px-3 py-2.5 text-base text-neutral-100 placeholder:text-neutral-600 focus:border-white/50 focus:outline-none";
 
 const NEW_COLOR = "#CCCCCC";
+
+const TRASH = "M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3";
+
+function TrashIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="h-5 w-5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={TRASH} />
+    </svg>
+  );
+}
 
 function IngredientRow({
   id,
@@ -39,7 +57,7 @@ function IngredientRow({
   const categories = useCategories();
   const [name, setName] = useState(ingredient.name);
 
-  // Follow the saved name if it changes from outside (React's "adjust state while rendering")
+  // Follow the saved name if it changes from outside
   const [savedName, setSavedName] = useState(ingredient.name);
   if (savedName !== ingredient.name) {
     setSavedName(ingredient.name);
@@ -99,18 +117,7 @@ function IngredientRow({
         aria-label={`Supprimer ${ingredient.name}`}
         className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-white/10 hover:text-red-400 ${focusRing}`}
       >
-        <svg
-          viewBox="0 0 24 24"
-          className="h-5 w-5"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
-        </svg>
+        <TrashIcon />
       </button>
     </li>
   );
@@ -176,18 +183,7 @@ function CategoryRow({
         aria-label={`Supprimer la catégorie ${label}`}
         className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-white/10 hover:text-red-400 ${focusRing}`}
       >
-        <svg
-          viewBox="0 0 24 24"
-          className="h-5 w-5"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
-        </svg>
+        <TrashIcon />
       </button>
     </li>
   );
@@ -205,9 +201,7 @@ function CategoryManager({
   onClose,
 }: {
   custom: Record<string, Category>;
-  /** Number of deleted built-in categories that can be brought back */
   hiddenCount: number;
-  /** Number of ingredients in each category */
   counts: Record<string, number>;
   onAdd: (label: string) => void;
   onRename: (id: string, label: string) => void;
@@ -359,6 +353,7 @@ function CategoryManager({
   );
 }
 
+/** Ingredient management, shown as a tab of the "My bar" page. */
 export default function IngredientManager({
   ingredients,
   cocktails,
@@ -372,15 +367,11 @@ export default function IngredientManager({
   onRenameCategory,
   onDeleteCategory,
   onRestoreCategories,
-  onClose,
 }: {
   ingredients: Record<string, Ingredient>;
   cocktails: Record<string, Cocktail>;
-  /** Categories created by the user */
   customCategories: Record<string, Category>;
-  /** Number of deleted built-in categories that can be brought back */
   hiddenCategoryCount: number;
-  /** True when deleted built-in ingredients can be brought back */
   canRestore: boolean;
   /** id = null creates a new ingredient */
   onSave: (id: string | null, ingredient: Ingredient) => void;
@@ -390,7 +381,6 @@ export default function IngredientManager({
   onRenameCategory: (id: string, label: string) => void;
   onDeleteCategory: (id: string) => void;
   onRestoreCategories: () => void;
-  onClose: () => void;
 }) {
   const categories = useCategories();
   const [adding, setAdding] = useState(false);
@@ -400,17 +390,6 @@ export default function IngredientManager({
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [activeCategories, setActiveCategories] = useState<IngredientCategory[]>([]);
   const [categoriesOpen, setCategoriesOpen] = useState(false);
-  const listRef = useRef<HTMLDivElement>(null);
-
-  useBackHandler(true, onClose);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   // Names of the recipes that use each ingredient
   const usage = useMemo(() => {
@@ -436,7 +415,6 @@ export default function IngredientManager({
     a[1].name.localeCompare(b[1].name, "fr")
   );
 
-  // With no category selected every ingredient is shown; otherwise those in at least one of them
   const shown =
     activeCategories.length === 0
       ? sorted
@@ -448,11 +426,6 @@ export default function IngredientManager({
     setActiveCategories((list) =>
       list.includes(c) ? list.filter((x) => x !== c) : [...list, c]
     );
-
-  function startAdding() {
-    setAdding(true);
-    listRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-  }
 
   function addIngredient() {
     const name = newName.trim();
@@ -471,145 +444,126 @@ export default function IngredientManager({
   const dialogButton = `w-full rounded-lg px-4 py-3 text-center text-base ${focusRing}`;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#171717] text-neutral-100">
-      <header className="shrink-0 border-b border-white/10 bg-[#1f1f1f] px-4 pb-3 pt-[max(env(safe-area-inset-top),2.25rem)]">
-        <h2 className="text-center font-medium">Ingrédients</h2>
-      </header>
-
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="mx-auto flex max-w-xl flex-col gap-3 px-4 py-5">
-          {adding && (
-            <div className="flex flex-col gap-3 rounded-xl border border-white/30 bg-white/5 p-3">
-              <span className="text-sm text-neutral-400">Nouvel ingrédient</span>
-              <div className="flex items-center gap-2">
-                <ColorPicker
-                  value={newColor}
-                  onChange={setNewColor}
-                  label="Couleur du nouvel ingrédient"
-                />
-                <input
-                  autoFocus
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") addIngredient();
-                  }}
-                  placeholder="Nom"
-                  aria-label="Nom du nouvel ingrédient"
-                  className={field}
-                />
-              </div>
-              <CategoryField value={newCategories} onChange={setNewCategories} />
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAdding(false)}
-                  className={`${dialogButton} border border-white/25 text-neutral-200 hover:bg-white/5`}
-                >
-                  Annuler
-                </button>
-                <button
-                  type="button"
-                  onClick={addIngredient}
-                  disabled={!newName.trim()}
-                  className={`${dialogButton} bg-white font-medium text-neutral-900 hover:bg-neutral-200 disabled:opacity-40`}
-                >
-                  Ajouter
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div
-            role="group"
-            aria-label="Filtrer par catégorie"
-            className="flex flex-wrap items-center gap-1.5"
-          >
-            {categories.map((c) => {
-              const on = activeCategories.includes(c.id);
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => toggleCategory(c.id)}
-                  className={`rounded-full border px-3 py-1.5 text-sm transition-colors ${focusRing} ${
-                    on
-                      ? "border-white bg-white text-neutral-900"
-                      : "border-white/25 text-neutral-300 hover:border-white/50"
-                  }`}
-                >
-                  {c.label}
-                </button>
-              );
-            })}
-            {activeCategories.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveCategories([])}
-                className={`px-2 py-1 text-xs text-neutral-400 hover:text-neutral-200 ${focusRing}`}
-              >
-                Effacer
-              </button>
-            )}
+    <div className="flex flex-col gap-3">
+      {adding ? (
+        <div className="flex flex-col gap-3 rounded-xl border border-white/30 bg-white/5 p-3">
+          <span className="text-sm text-neutral-400">Nouvel ingrédient</span>
+          <div className="flex items-center gap-2">
+            <ColorPicker
+              value={newColor}
+              onChange={setNewColor}
+              label="Couleur du nouvel ingrédient"
+            />
+            <input
+              autoFocus
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") addIngredient();
+              }}
+              placeholder="Nom"
+              aria-label="Nom du nouvel ingrédient"
+              className={field}
+            />
+          </div>
+          <CategoryField value={newCategories} onChange={setNewCategories} />
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() => setCategoriesOpen(true)}
-              className={`rounded-full border border-dashed border-white/30 px-3 py-1.5 text-sm text-neutral-200 hover:bg-white/5 ${focusRing}`}
+              onClick={() => setAdding(false)}
+              className={`${dialogButton} border border-white/25 text-neutral-200 hover:bg-white/5`}
             >
-              ✎ Gérer les catégories
+              Annuler
+            </button>
+            <button
+              type="button"
+              onClick={addIngredient}
+              disabled={!newName.trim()}
+              className={`${dialogButton} bg-white font-medium text-neutral-900 hover:bg-neutral-200 disabled:opacity-40`}
+            >
+              Ajouter
             </button>
           </div>
-
-          <ul className="flex flex-col gap-2">
-            {shown.map(([id, ingredient]) => (
-              <IngredientRow
-                key={id}
-                id={id}
-                ingredient={ingredient}
-                usedBy={usage[id] ?? []}
-                onSave={onSave}
-                onDelete={setPendingId}
-              />
-            ))}
-          </ul>
-
-          {shown.length === 0 && (
-            <p className="text-center text-neutral-500">
-              {sorted.length === 0 ? "Aucun ingrédient." : "Aucun ingrédient dans ce filtre."}
-            </p>
-          )}
-
-          {canRestore && (
-            <button
-              type="button"
-              onClick={onRestore}
-              className={`rounded-md py-2 text-sm text-neutral-400 hover:text-neutral-200 ${focusRing}`}
-            >
-              Restaurer les ingrédients supprimés
-            </button>
-          )}
         </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setAdding(true)}
+          className={`rounded-lg border border-dashed border-white/30 py-3 text-base text-neutral-200 hover:bg-white/5 ${focusRing}`}
+        >
+          ＋ Nouvel ingrédient
+        </button>
+      )}
+
+      <div
+        role="group"
+        aria-label="Filtrer par catégorie"
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        {categories.map((c) => {
+          const on = activeCategories.includes(c.id);
+          return (
+            <button
+              key={c.id}
+              type="button"
+              aria-pressed={on}
+              onClick={() => toggleCategory(c.id)}
+              className={`rounded-full border px-3 py-1.5 text-sm transition-colors ${focusRing} ${
+                on
+                  ? "border-white bg-white text-neutral-900"
+                  : "border-white/25 text-neutral-300 hover:border-white/50"
+              }`}
+            >
+              {c.label}
+            </button>
+          );
+        })}
+        {activeCategories.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setActiveCategories([])}
+            className={`px-2 py-1 text-xs text-neutral-400 hover:text-neutral-200 ${focusRing}`}
+          >
+            Effacer
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setCategoriesOpen(true)}
+          className={`rounded-full border border-dashed border-white/30 px-3 py-1.5 text-sm text-neutral-200 hover:bg-white/5 ${focusRing}`}
+        >
+          ✎ Gérer les catégories
+        </button>
       </div>
 
-      <footer className="shrink-0 border-t border-white/10 bg-[#1f1f1f] px-4 pt-3 pb-[max(env(safe-area-inset-bottom),0.75rem)]">
-        <div className="mx-auto grid max-w-xl grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className={`${dialogButton} border border-white/25 text-neutral-200 hover:bg-white/5`}
-          >
-            Fermer
-          </button>
-          <button
-            type="button"
-            onClick={startAdding}
-            className={`${dialogButton} bg-white font-medium text-neutral-900 hover:bg-neutral-200`}
-          >
-            ＋ Ajouter
-          </button>
-        </div>
-      </footer>
+      <ul className="flex flex-col gap-2">
+        {shown.map(([id, ingredient]) => (
+          <IngredientRow
+            key={id}
+            id={id}
+            ingredient={ingredient}
+            usedBy={usage[id] ?? []}
+            onSave={onSave}
+            onDelete={setPendingId}
+          />
+        ))}
+      </ul>
+
+      {shown.length === 0 && (
+        <p className="text-center text-neutral-500">
+          {sorted.length === 0 ? "Aucun ingrédient." : "Aucun ingrédient dans ce filtre."}
+        </p>
+      )}
+
+      {canRestore && (
+        <button
+          type="button"
+          onClick={onRestore}
+          className={`rounded-md py-2 text-sm text-neutral-400 hover:text-neutral-200 ${focusRing}`}
+        >
+          Restaurer les ingrédients supprimés
+        </button>
+      )}
 
       {categoriesOpen && (
         <CategoryManager

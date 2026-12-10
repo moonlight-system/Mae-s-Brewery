@@ -1,12 +1,19 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { categoriesOf, resolveVariant, type Cocktail, type Ingredient } from "../lib/recipes";
+import {
+  categoriesOf,
+  resolveVariant,
+  type Category,
+  type Cocktail,
+  type Ingredient,
+} from "../lib/recipes";
 import type { WishItem } from "../lib/customRecipes";
 import { useCategories } from "../lib/categories";
 import { copyText } from "../lib/fileTransfer";
 import { useBackHandler } from "../lib/backStack";
 import Dialog from "./Dialog";
+import IngredientManager from "./IngredientManager";
 
 const focusRing =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70";
@@ -17,11 +24,12 @@ const field =
 const norm = (s: string) =>
   s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
-type Tab = "pantry" | "make" | "buy";
-const TABS: [Tab, string][] = [
-  ["pantry", "Garde-manger"],
+export type MyBarTab = "pantry" | "make" | "buy" | "ingredients";
+const TABS: [MyBarTab, string][] = [
+  ["pantry", "Stock"],
   ["make", "Faisable"],
   ["buy", "À acheter"],
+  ["ingredients", "Ingrédients"],
 ];
 
 /** Ids of the ingredients a recipe (or one of its variants) really needs: optional ones are ignored. */
@@ -46,54 +54,50 @@ function Swatch({ color }: { color?: string }) {
 
 /* ---------- Tab 1: pantry ---------- */
 
-function PantryTab({
+/** Dialog to pick several ingredients to put in the pantry, with search and category filters. */
+function AddToPantry({
   ingredients,
-  pantry,
-  onChange,
+  owned,
+  onAdd,
+  onClose,
 }: {
   ingredients: Record<string, Ingredient>;
-  pantry: string[];
-  onChange: (next: string[]) => void;
+  owned: Set<string>;
+  onAdd: (ids: string[]) => void;
+  onClose: () => void;
 }) {
   const categories = useCategories();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<string[]>([]);
-  const owned = new Set(pantry);
+  const [picked, setPicked] = useState<string[]>([]);
 
   const list = Object.entries(ingredients)
     .filter(
       ([id, ing]) =>
+        !owned.has(id) &&
         norm(ing.name).includes(norm(query)) &&
         (active.length === 0 || categoriesOf(id, ing).some((c) => active.includes(c)))
     )
     .sort((a, b) => a[1].name.localeCompare(b[1].name, "fr"));
 
   const toggle = (id: string) =>
-    onChange(owned.has(id) ? pantry.filter((x) => x !== id) : [...pantry, id]);
-
+    setPicked((l) => (l.includes(id) ? l.filter((x) => x !== id) : [...l, id]));
   const toggleCategory = (c: string) =>
     setActive((l) => (l.includes(c) ? l.filter((x) => x !== c) : [...l, c]));
 
-  const count = pantry.filter((id) => ingredients[id]).length;
-
   return (
-    <div className="flex flex-col gap-3">
-      <p className="text-sm text-neutral-400">
-        Cochez ce que vous avez chez vous.{" "}
-        <span className="text-neutral-500">
-          {count} ingrédient{count > 1 ? "s" : ""} en stock.
-        </span>
-      </p>
+    <Dialog label="Ajouter au stock" onClose={onClose}>
+      <p className="px-3 pb-2 pt-2 text-base">Ajouter au stock</p>
 
       <input
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         placeholder="Chercher un ingrédient…"
         aria-label="Chercher un ingrédient"
-        className={field}
+        className={`${field} mb-3`}
       />
 
-      <div role="group" aria-label="Filtrer par catégorie" className="flex flex-wrap gap-1.5">
+      <div role="group" aria-label="Filtrer par catégorie" className="flex flex-wrap gap-1.5 pb-3">
         {categories.map((c) => {
           const on = active.includes(c.id);
           return (
@@ -123,13 +127,13 @@ function PantryTab({
         )}
       </div>
 
-      <ul className="overflow-hidden rounded-lg border border-white/10">
+      <ul className="mb-3 max-h-[38dvh] overflow-y-auto overscroll-contain rounded-lg border border-white/10">
         {list.map(([id, ing]) => (
           <li key={id} className="border-b border-white/5 last:border-b-0">
             <label className="flex min-h-12 cursor-pointer items-center gap-3 px-3 py-2">
               <input
                 type="checkbox"
-                checked={owned.has(id)}
+                checked={picked.includes(id)}
                 onChange={() => toggle(id)}
                 className="h-5 w-5 shrink-0 accent-white"
               />
@@ -139,9 +143,106 @@ function PantryTab({
           </li>
         ))}
         {list.length === 0 && (
-          <li className="px-3 py-3 text-sm text-neutral-500">Aucun ingrédient.</li>
+          <li className="px-3 py-3 text-sm text-neutral-500">Aucun ingrédient à ajouter.</li>
         )}
       </ul>
+
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={onClose}
+          className={`rounded-lg border border-white/25 px-4 py-3 text-base text-neutral-200 hover:bg-white/5 ${focusRing}`}
+        >
+          Annuler
+        </button>
+        <button
+          type="button"
+          disabled={picked.length === 0}
+          onClick={() => onAdd(picked)}
+          className={`rounded-lg bg-white px-4 py-3 text-base font-medium text-neutral-900 hover:bg-neutral-200 disabled:opacity-40 ${focusRing}`}
+        >
+          Ajouter{picked.length > 0 ? ` (${picked.length})` : ""}
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+function PantryTab({
+  ingredients,
+  pantry,
+  onChange,
+}: {
+  ingredients: Record<string, Ingredient>;
+  pantry: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const [adding, setAdding] = useState(false);
+
+  const owned = pantry.filter((id) => ingredients[id]);
+  const cards = [...owned].sort((a, b) =>
+    ingredients[a].name.localeCompare(ingredients[b].name, "fr")
+  );
+
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-sm text-neutral-500">
+        {cards.length} ingrédient{cards.length > 1 ? "s" : ""} en stock.
+      </p>
+
+      {cards.length > 0 ? (
+        <ul className="grid grid-cols-2 gap-2">
+          {cards.map((id) => (
+            <li
+              key={id}
+              className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 py-1.5 pl-3 pr-1"
+            >
+              <Swatch color={ingredients[id].color} />
+              <span className="min-w-0 flex-1 truncate text-base">{ingredients[id].name}</span>
+              <button
+                type="button"
+                onClick={() => onChange(pantry.filter((x) => x !== id))}
+                aria-label={`Retirer ${ingredients[id].name} du stock`}
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-white/10 hover:text-red-400 ${focusRing}`}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  className="h-4 w-4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="px-2 py-6 text-center text-neutral-500">Votre stock est vide.</p>
+      )}
+
+      <button
+        type="button"
+        onClick={() => setAdding(true)}
+        className={`rounded-lg border border-dashed border-white/30 py-3 text-base text-neutral-200 hover:bg-white/5 ${focusRing}`}
+      >
+        ＋ Ajouter des ingrédients
+      </button>
+
+      {adding && (
+        <AddToPantry
+          ingredients={ingredients}
+          owned={new Set(pantry)}
+          onAdd={(ids) => {
+            onChange([...new Set([...pantry, ...ids])]);
+            setAdding(false);
+          }}
+          onClose={() => setAdding(false)}
+        />
+      )}
     </div>
   );
 }
@@ -220,7 +321,7 @@ function MakeTab({
   if (pantry.length === 0) {
     return (
       <p className="px-2 py-6 text-center text-neutral-500">
-        Ajoutez d’abord des ingrédients dans le garde-manger.
+        Ajoutez d’abord des ingrédients dans l’onglet Stock.
       </p>
     );
   }
@@ -489,26 +590,49 @@ function BuyTab({
 /* ---------- Page ---------- */
 
 export default function MyBar({
+  initialTab = "pantry",
   ingredients,
   cocktails,
   pantry,
   wishlist,
+  customCategories,
+  hiddenCategoryCount,
+  canRestoreIngredients,
   onPantry,
   onWishlist,
+  onSaveIngredient,
+  onDeleteIngredient,
+  onRestoreIngredients,
+  onAddCategory,
+  onRenameCategory,
+  onDeleteCategory,
+  onRestoreCategories,
   onOpen,
   onClose,
 }: {
+  initialTab?: MyBarTab;
   ingredients: Record<string, Ingredient>;
   cocktails: Record<string, Cocktail>;
   pantry: string[];
   wishlist: WishItem[];
+  customCategories: Record<string, Category>;
+  hiddenCategoryCount: number;
+  canRestoreIngredients: boolean;
   onPantry: (next: string[]) => void;
   onWishlist: (next: WishItem[]) => void;
+  /** id = null creates a new ingredient */
+  onSaveIngredient: (id: string | null, ingredient: Ingredient) => void;
+  onDeleteIngredient: (id: string) => void;
+  onRestoreIngredients: () => void;
+  onAddCategory: (label: string) => void;
+  onRenameCategory: (id: string, label: string) => void;
+  onDeleteCategory: (id: string) => void;
+  onRestoreCategories: () => void;
   /** Opens a recipe (and optionally one of its variants) and closes this page */
   onOpen: (id: string, variantId?: string) => void;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<Tab>("pantry");
+  const [tab, setTab] = useState<MyBarTab>(initialTab);
 
   useBackHandler(true, onClose);
 
@@ -527,7 +651,7 @@ export default function MyBar({
         <div
           role="tablist"
           aria-label="Mon bar"
-          className="mx-auto mt-3 grid max-w-xl grid-cols-3 gap-1.5"
+          className="mx-auto mt-3 grid max-w-xl grid-cols-4 gap-1.5"
         >
           {TABS.map(([id, label]) => (
             <button
@@ -536,7 +660,7 @@ export default function MyBar({
               role="tab"
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`rounded-lg border px-1 py-2 text-sm transition-colors ${focusRing} ${
+              className={`truncate rounded-lg border px-0.5 py-2 text-[13px] transition-colors ${focusRing} ${
                 tab === id
                   ? "border-white bg-white text-neutral-900"
                   : "border-white/25 text-neutral-300"
@@ -569,6 +693,22 @@ export default function MyBar({
               wishlist={wishlist}
               onWishlist={onWishlist}
               onPantry={onPantry}
+            />
+          )}
+          {tab === "ingredients" && (
+            <IngredientManager
+              ingredients={ingredients}
+              cocktails={cocktails}
+              customCategories={customCategories}
+              hiddenCategoryCount={hiddenCategoryCount}
+              canRestore={canRestoreIngredients}
+              onSave={onSaveIngredient}
+              onDelete={onDeleteIngredient}
+              onRestore={onRestoreIngredients}
+              onAddCategory={onAddCategory}
+              onRenameCategory={onRenameCategory}
+              onDeleteCategory={onDeleteCategory}
+              onRestoreCategories={onRestoreCategories}
             />
           )}
         </div>
