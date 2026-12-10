@@ -1,12 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import {
-  INGREDIENT_CATEGORIES,
-  categoriesOf,
-  type Ingredient,
-  type IngredientCategory,
-} from "../lib/recipes";
+import { categoriesOf, type Ingredient, type IngredientCategory } from "../lib/recipes";
+import { useCategories } from "../lib/categories";
 import Dialog from "./Dialog";
 
 const focusRing =
@@ -14,9 +10,6 @@ const focusRing =
 
 /** Value passed to `onSelect` when the person wants to create a new ingredient. */
 export const NEW_INGREDIENT = "__new__";
-
-const labelOf = (id: IngredientCategory) =>
-  INGREDIENT_CATEGORIES.find((c) => c.id === id)?.label ?? id;
 
 /** Pick one or several categories (at least one stays selected). */
 export function CategoryField({
@@ -28,6 +21,8 @@ export function CategoryField({
   onChange: (categories: IngredientCategory[]) => void;
   small?: boolean;
 }) {
+  const categories = useCategories();
+
   const toggle = (id: IngredientCategory) => {
     if (value.includes(id)) {
       if (value.length > 1) onChange(value.filter((c) => c !== id));
@@ -38,7 +33,7 @@ export function CategoryField({
 
   return (
     <div role="group" aria-label="Catégories" className="flex flex-wrap gap-1.5">
-      {INGREDIENT_CATEGORIES.map((c) => (
+      {categories.map((c) => (
         <button
           key={c.id}
           type="button"
@@ -79,7 +74,11 @@ export default function IngredientPicker({
   onSelect: (id: string) => void;
   onClose: () => void;
 }) {
+  const categories = useCategories();
   const [active, setActive] = useState<IngredientCategory[]>([]);
+
+  const labelOf = (id: IngredientCategory) =>
+    categories.find((c) => c.id === id)?.label ?? id;
 
   const toggle = (c: IngredientCategory) =>
     setActive((list) => (list.includes(c) ? list.filter((x) => x !== c) : [...list, c]));
@@ -96,7 +95,7 @@ export default function IngredientPicker({
       <p className="px-3 pb-2 pt-2 text-base">Choisir un ingrédient</p>
 
       <div role="group" aria-label="Catégories" className="flex flex-wrap gap-1.5 px-1 pb-3">
-        {INGREDIENT_CATEGORIES.map((c) => {
+        {categories.map((c) => {
           const on = active.includes(c.id);
           return (
             <button
@@ -135,7 +134,10 @@ export default function IngredientPicker({
               <span className="min-w-0 flex-1 truncate">{ing.name}</span>
               {active.length !== 1 && (
                 <span className="max-w-[40%] shrink-0 truncate text-xs text-neutral-500">
-                  {categoriesOf(id, ing).map(labelOf).join(" · ")}
+                  {categoriesOf(id, ing)
+                    .filter((c) => categories.some((x) => x.id === c))
+                    .map(labelOf)
+                    .join(" · ")}
                 </span>
               )}
             </button>

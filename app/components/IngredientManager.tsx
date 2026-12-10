@@ -2,13 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  INGREDIENT_CATEGORIES,
   categoriesOf,
+  type Category,
   type Cocktail,
   type Ingredient,
   type IngredientCategory,
 } from "../lib/recipes";
 import { usedIngredientIds } from "../lib/customRecipes";
+import { useCategories } from "../lib/categories";
 import ColorPicker from "./ColorPicker";
 import Dialog from "./Dialog";
 import { CategoryField } from "./IngredientPicker";
@@ -35,6 +36,7 @@ function IngredientRow({
   onSave: (id: string, ingredient: Ingredient) => void;
   onDelete: (id: string) => void;
 }) {
+  const categories = useCategories();
   const [name, setName] = useState(ingredient.name);
 
   // Follow the saved name if it changes from outside (React's "adjust state while rendering")
@@ -77,9 +79,11 @@ function IngredientRow({
         <div className="flex flex-col gap-1.5 px-1 pt-1">
           <CategoryField
             small
-            value={categoriesOf(id, ingredient)}
-            onChange={(categories) =>
-              onSave(id, { ...ingredient, category: undefined, categories })
+            value={categoriesOf(id, ingredient).filter((c) =>
+              categories.some((x) => x.id === c)
+            )}
+            onChange={(chosen) =>
+              onSave(id, { ...ingredient, category: undefined, categories: chosen })
             }
           />
           <span className="text-xs text-neutral-500">
@@ -112,31 +116,290 @@ function IngredientRow({
   );
 }
 
-export default function IngredientManager({
-  ingredients,
-  cocktails,
-  canRestore,
-  onSave,
+function CategoryRow({
+  id,
+  label,
+  count,
+  builtin,
+  onRename,
+  onDelete,
+}: {
+  id: string;
+  label: string;
+  count: number;
+  /** Built-in categories can be deleted but not renamed */
+  builtin: boolean;
+  /** Returns false when the new name is refused */
+  onRename: (id: string, label: string) => boolean;
+  onDelete: (id: string) => void;
+}) {
+  const [name, setName] = useState(label);
+  const [savedLabel, setSavedLabel] = useState(label);
+  if (savedLabel !== label) {
+    setSavedLabel(label);
+    setName(label);
+  }
+
+  function commit() {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed === label) {
+      setName(label);
+      return;
+    }
+    if (!onRename(id, trimmed)) setName(label);
+  }
+
+  return (
+    <li className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 p-2">
+      <div className="min-w-0 flex-1">
+        {builtin ? (
+          <p className="px-2 py-1 text-base text-neutral-100">{label}</p>
+        ) : (
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={commit}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
+            aria-label={`Nom de la catégorie ${label}`}
+            className="w-full rounded-md bg-transparent px-2 py-1 text-base text-neutral-100 focus:bg-[#171717] focus:outline-none focus:ring-1 focus:ring-white/40"
+          />
+        )}
+        <span className="px-2 text-xs text-neutral-500">
+          {count === 0 ? "Aucun ingrédient" : `${count} ingrédient${count > 1 ? "s" : ""}`}
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={() => onDelete(id)}
+        aria-label={`Supprimer la catégorie ${label}`}
+        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-white/10 hover:text-red-400 ${focusRing}`}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          className="h-5 w-5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
+        </svg>
+      </button>
+    </li>
+  );
+}
+
+/** Create, rename and delete the categories made by the user. */
+function CategoryManager({
+  custom,
+  hiddenCount,
+  counts,
+  onAdd,
+  onRename,
   onDelete,
   onRestore,
   onClose,
 }: {
+  custom: Record<string, Category>;
+  /** Number of deleted built-in categories that can be brought back */
+  hiddenCount: number;
+  /** Number of ingredients in each category */
+  counts: Record<string, number>;
+  onAdd: (label: string) => void;
+  onRename: (id: string, label: string) => void;
+  onDelete: (id: string) => void;
+  onRestore: () => void;
+  onClose: () => void;
+}) {
+  const all = useCategories();
+  const [label, setLabel] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+
+  const taken = (text: string, except?: string) =>
+    all.some(
+      (c) => c.id !== except && c.label.trim().toLowerCase() === text.trim().toLowerCase()
+    );
+
+  function add() {
+    const text = label.trim();
+    if (!text) return;
+    if (taken(text)) {
+      setError("Cette catégorie existe déjà.");
+      return;
+    }
+    onAdd(text);
+    setLabel("");
+    setError(null);
+  }
+
+  function rename(id: string, text: string) {
+    if (taken(text, id)) {
+      setError("Cette catégorie existe déjà.");
+      return false;
+    }
+    setError(null);
+    onRename(id, text);
+    return true;
+  }
+
+  const pendingCategory = pending ? all.find((c) => c.id === pending) : undefined;
+  const pendingBuiltin = pending ? !Object.prototype.hasOwnProperty.call(custom, pending) : false;
+  const pendingCount = pending ? (counts[pending] ?? 0) : 0;
+
+  const btn = `w-full rounded-lg px-4 py-3 text-center text-base ${focusRing}`;
+
+  return (
+    <Dialog label="Gérer les catégories" onClose={onClose}>
+      <p className="px-3 pb-3 pt-2 text-base">Catégories</p>
+
+      <div className="mb-3 flex items-center gap-2">
+        <input
+          value={label}
+          onChange={(e) => {
+            setLabel(e.target.value);
+            setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") add();
+          }}
+          placeholder="Nouvelle catégorie"
+          aria-label="Nom de la nouvelle catégorie"
+          maxLength={30}
+          className={field}
+        />
+        <button
+          type="button"
+          onClick={add}
+          disabled={!label.trim()}
+          className={`shrink-0 rounded-lg bg-white px-4 py-2.5 text-base font-medium text-neutral-900 hover:bg-neutral-200 disabled:opacity-40 ${focusRing}`}
+        >
+          Ajouter
+        </button>
+      </div>
+
+      {error && (
+        <p role="alert" className="px-3 pb-2 text-sm text-red-400">
+          {error}
+        </p>
+      )}
+
+      <ul className="mb-3 flex max-h-[40dvh] flex-col gap-2 overflow-y-auto overscroll-contain">
+        {all.map((c) => (
+          <CategoryRow
+            key={c.id}
+            id={c.id}
+            label={c.label}
+            count={counts[c.id] ?? 0}
+            builtin={!Object.prototype.hasOwnProperty.call(custom, c.id)}
+            onRename={rename}
+            onDelete={setPending}
+          />
+        ))}
+        {all.length === 0 && (
+          <li className="px-3 text-sm text-neutral-500">Aucune catégorie.</li>
+        )}
+      </ul>
+
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          onClick={onRestore}
+          className={`mb-2 w-full rounded-md py-2 text-sm text-neutral-400 hover:text-neutral-200 ${focusRing}`}
+        >
+          Restaurer les catégories de base supprimées
+        </button>
+      )}
+
+      <button
+        type="button"
+        onClick={onClose}
+        className={`${btn} border border-white/25 text-neutral-200 hover:bg-white/5`}
+      >
+        Fermer
+      </button>
+
+      {pending && pendingCategory && (
+        <Dialog label={`Supprimer ${pendingCategory.label}`} onClose={() => setPending(null)}>
+          <p className="px-3 pb-1 pt-2 text-base">
+            Supprimer «&nbsp;{pendingCategory.label}&nbsp;» ?
+          </p>
+          <p className="px-3 pb-3 text-sm text-neutral-400">
+            {pendingCount > 0
+              ? "Les ingrédients ne sont pas supprimés : ils ne sont plus rangés dans cette catégorie."
+              : "Cette catégorie n’est utilisée par aucun ingrédient."}
+            {pendingBuiltin && " Vous pourrez la restaurer depuis cette fenêtre."}
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setPending(null)}
+              className={`${btn} border border-white/25 text-neutral-200 hover:bg-white/5`}
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onDelete(pending);
+                setPending(null);
+              }}
+              className={`${btn} bg-red-500 font-medium text-white hover:bg-red-400`}
+            >
+              Supprimer
+            </button>
+          </div>
+        </Dialog>
+      )}
+    </Dialog>
+  );
+}
+
+export default function IngredientManager({
+  ingredients,
+  cocktails,
+  customCategories,
+  hiddenCategoryCount,
+  canRestore,
+  onSave,
+  onDelete,
+  onRestore,
+  onAddCategory,
+  onRenameCategory,
+  onDeleteCategory,
+  onRestoreCategories,
+  onClose,
+}: {
   ingredients: Record<string, Ingredient>;
   cocktails: Record<string, Cocktail>;
+  /** Categories created by the user */
+  customCategories: Record<string, Category>;
+  /** Number of deleted built-in categories that can be brought back */
+  hiddenCategoryCount: number;
   /** True when deleted built-in ingredients can be brought back */
   canRestore: boolean;
   /** id = null creates a new ingredient */
   onSave: (id: string | null, ingredient: Ingredient) => void;
   onDelete: (id: string) => void;
   onRestore: () => void;
+  onAddCategory: (label: string) => void;
+  onRenameCategory: (id: string, label: string) => void;
+  onDeleteCategory: (id: string) => void;
+  onRestoreCategories: () => void;
   onClose: () => void;
 }) {
+  const categories = useCategories();
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState(NEW_COLOR);
   const [newCategories, setNewCategories] = useState<IngredientCategory[]>(["other"]);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [activeCategories, setActiveCategories] = useState<IngredientCategory[]>([]);
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
   useBackHandler(true, onClose);
@@ -159,6 +422,15 @@ export default function IngredientManager({
     }
     return map;
   }, [cocktails]);
+
+  // How many ingredients each category holds
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const [id, ingredient] of Object.entries(ingredients)) {
+      for (const c of categoriesOf(id, ingredient)) counts[c] = (counts[c] ?? 0) + 1;
+    }
+    return counts;
+  }, [ingredients]);
 
   const sorted = Object.entries(ingredients).sort((a, b) =>
     a[1].name.localeCompare(b[1].name, "fr")
@@ -253,7 +525,7 @@ export default function IngredientManager({
             aria-label="Filtrer par catégorie"
             className="flex flex-wrap items-center gap-1.5"
           >
-            {INGREDIENT_CATEGORIES.map((c) => {
+            {categories.map((c) => {
               const on = activeCategories.includes(c.id);
               return (
                 <button
@@ -280,6 +552,13 @@ export default function IngredientManager({
                 Effacer
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setCategoriesOpen(true)}
+              className={`rounded-full border border-dashed border-white/30 px-3 py-1.5 text-sm text-neutral-200 hover:bg-white/5 ${focusRing}`}
+            >
+              ✎ Gérer les catégories
+            </button>
           </div>
 
           <ul className="flex flex-col gap-2">
@@ -331,6 +610,26 @@ export default function IngredientManager({
           </button>
         </div>
       </footer>
+
+      {categoriesOpen && (
+        <CategoryManager
+          custom={customCategories}
+          hiddenCount={hiddenCategoryCount}
+          onRestore={onRestoreCategories}
+          counts={categoryCounts}
+          onAdd={onAddCategory}
+          onRename={onRenameCategory}
+          onDelete={(id) => {
+            setActiveCategories((list) => list.filter((c) => c !== id));
+            setNewCategories((list) => {
+              const left = list.filter((c) => c !== id);
+              return left.length > 0 ? left : ["other"];
+            });
+            onDeleteCategory(id);
+          }}
+          onClose={() => setCategoriesOpen(false)}
+        />
+      )}
 
       {/* Delete: refused while a recipe uses the ingredient, otherwise asks for confirmation */}
       {pendingId && pending && (

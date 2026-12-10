@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import {
   MAX_DESCRIPTION,
+  MAX_QUANTITY_TEXT,
   MAX_RATING,
   applyOrder,
   type Cocktail,
@@ -31,7 +32,8 @@ const NEW = NEW_INGREDIENT; // value of an ingredient choice for "create a new i
 const STEP_REF = "step:"; // "from" value for an ingredient that is created in this same form
 const BASE_KEY = "b:"; // key of a step of the base recipe, in a variant's order
 const ADDED_KEY = "a:"; // key of a step added by the variant, in its order
-const UNITS = ["cl", "ml", "g", ""]; // "" = no unit
+// "" = no unit: then the quantity can be a number or any text ("3-4 feuilles")
+const UNITS = ["cl", "ml", "g", "%", ""];
 const MODES = [
   ["quantity", "Quantité"],
   ["top", "Compléter"],
@@ -63,6 +65,7 @@ type IngredientRef = {
 type Amount = {
   /** "quantity" = an amount, "top" = fills a quarter of the glass, "thin" = a thin layer */
   mode: "quantity" | "top" | "thin";
+  /** A number, or free text when there is no unit */
   quantity: string;
   unit: string;
 };
@@ -134,6 +137,15 @@ function blank(kind: Draft["kind"]): Draft {
   };
 }
 
+/** The text and unit shown in the form for a saved quantity (a number or a text). */
+function amountFields(a: { quantity?: number; quantityText?: string; unit?: string }) {
+  const hasQuantity = a.quantity !== undefined || a.quantityText !== undefined;
+  return {
+    quantity: a.quantityText ?? (a.quantity !== undefined ? String(a.quantity) : ""),
+    unit: a.unit ?? (hasQuantity ? "" : "cl"),
+  };
+}
+
 function toDrafts(steps: Step[]): Draft[] {
   return steps.map((s) =>
     s.type === "action"
@@ -142,8 +154,7 @@ function toDrafts(steps: Step[]): Draft[] {
           ...blank("ingredient"),
           ingredient: s.ingredient,
           mode: s.mode ?? "quantity",
-          quantity: s.quantity !== undefined ? String(s.quantity) : "",
-          unit: s.unit ?? (s.quantity !== undefined ? "" : "cl"),
+          ...amountFields(s),
           optional: s.optional ?? false,
         }
   );
@@ -185,8 +196,7 @@ function toVariantDrafts(
         uid: nextUid(),
         from,
         mode: c.mode ?? "quantity",
-        quantity: c.quantity !== undefined ? String(c.quantity) : "",
-        unit: c.unit ?? (c.quantity !== undefined ? "" : "cl"),
+        ...amountFields(c),
       })),
       added,
       order,
@@ -241,19 +251,42 @@ function resolveFrom(
   return from;
 }
 
-/** Reads an amount: a layer mode, a quantity with its unit, or nothing (no quantity given). */
+/**
+ * Reads an amount: a layer mode, a quantity with its unit (a "%" is a share of the glass),
+ * a free text (no unit), or nothing (no quantity given).
+ */
 function parseAmount(
   a: Amount,
   label: string
-): { mode?: StepMode; quantity?: number; unit?: string } {
+): { mode?: StepMode; quantity?: number; quantityText?: string; unit?: string } {
   if (a.mode !== "quantity") return { mode: a.mode };
-  const raw = a.quantity.trim().replace(",", ".");
-  if (!raw) return {};
-  const quantity = Number(raw);
-  if (!Number.isFinite(quantity) || quantity <= 0) {
-    throw new FormError(`${label} : quantité invalide.`);
+
+  const raw = a.quantity.trim();
+  if (!raw) {
+    if (a.unit === "%") throw new FormError(`${label} : indiquez le pourcentage.`);
+    return {};
   }
-  return a.unit ? { quantity, unit: a.unit } : { quantity };
+
+  const numeric = raw.replace(",", ".");
+  const isNumber = /^\d+(\.\d+)?$/.test(numeric);
+
+  if (!a.unit) {
+    if (!isNumber) return { quantityText: raw.slice(0, MAX_QUANTITY_TEXT) };
+    const n = Number(numeric);
+    if (n <= 0) throw new FormError(`${label} : quantité invalide.`);
+    return { quantity: n };
+  }
+
+  const quantity = Number(numeric);
+  if (!isNumber || !Number.isFinite(quantity) || quantity <= 0) {
+    throw new FormError(
+      `${label} : quantité invalide (du texte n’est possible que sans unité).`
+    );
+  }
+  if (a.unit === "%" && quantity > 100) {
+    throw new FormError(`${label} : le pourcentage doit être entre 0 et 100.`);
+  }
+  return { quantity, unit: a.unit };
 }
 
 /** A built step, with the uid of the form step it comes from. */
@@ -477,12 +510,20 @@ function FromSelect({
 function AmountFields({
   value,
   onChange,
-  quantityPlaceholder = "Quantité (optionnel)",
+  quantityPlaceholder,
 }: {
   value: Amount;
   onChange: (changes: Partial<Amount>) => void;
   quantityPlaceholder?: string;
 }) {
+  const noUnit = value.unit === "";
+  const placeholder =
+    value.unit === "%"
+      ? "Pourcentage du verre"
+      : noUnit
+        ? (quantityPlaceholder ?? "Quantité ou texte (ex. 3-4 feuilles)")
+        : (quantityPlaceholder ?? "Quantité (optionnel)");
+
   return (
     <>
       <div role="group" aria-label="Mode de dosage" className="grid grid-cols-3 gap-1.5">
@@ -503,28 +544,41 @@ function AmountFields({
         ))}
       </div>
       {value.mode === "quantity" ? (
-        <div className="flex items-center gap-2">
-          <input
-            value={value.quantity}
-            onChange={(e) => onChange({ quantity: e.target.value })}
-            inputMode="decimal"
-            placeholder={quantityPlaceholder}
-            aria-label="Quantité"
-            className={field}
-          />
-          <select
-            value={value.unit}
-            onChange={(e) => onChange({ unit: e.target.value })}
-            aria-label="Unité"
-            className={`${field} !w-28 shrink-0`}
-          >
-            {UNITS.map((u) => (
-              <option key={u} value={u}>
-                {u || "(aucune)"}
-              </option>
-            ))}
-          </select>
-        </div>
+        <>
+          <div className="flex items-center gap-2">
+            <input
+              value={value.quantity}
+              onChange={(e) => onChange({ quantity: e.target.value })}
+              inputMode={noUnit ? "text" : "decimal"}
+              maxLength={noUnit ? MAX_QUANTITY_TEXT : 10}
+              placeholder={placeholder}
+              aria-label="Quantité"
+              className={field}
+            />
+            <select
+              value={value.unit}
+              onChange={(e) => onChange({ unit: e.target.value })}
+              aria-label="Unité"
+              className={`${field} !w-28 shrink-0`}
+            >
+              {UNITS.map((u) => (
+                <option key={u} value={u}>
+                  {u || "(aucune)"}
+                </option>
+              ))}
+            </select>
+          </div>
+          {value.unit === "%" && (
+            <p className="text-xs text-neutral-500">
+              Cet ingrédient prend ce pourcentage du volume du verre, les autres se partagent le reste.
+            </p>
+          )}
+          {noUnit && (
+            <p className="text-xs text-neutral-500">
+              Sans unité : un nombre, ou un texte libre qui s’affiche tel quel.
+            </p>
+          )}
+        </>
       ) : (
         <p className="text-xs text-neutral-500">
           {value.mode === "top"
@@ -866,7 +920,7 @@ function VariantCard({
             <AmountFields
               value={c}
               onChange={(changes) => patchChange(c.uid, changes)}
-              quantityPlaceholder="Nouvelle quantité"
+              quantityPlaceholder={c.unit ? "Nouvelle quantité" : "Nouvelle quantité ou texte"}
             />
           </div>
         ))}
@@ -1232,7 +1286,11 @@ export default function RecipeEditor({
             throw new FormError(`${label} : cet ingrédient est retiré.`);
           }
           const amount = parseAmount(c, label);
-          if (amount.quantity === undefined && amount.mode === undefined) {
+          if (
+            amount.quantity === undefined &&
+            amount.quantityText === undefined &&
+            amount.mode === undefined
+          ) {
             throw new FormError(`${label} : indiquez la nouvelle quantité.`);
           }
           quantities[fromId] = amount;

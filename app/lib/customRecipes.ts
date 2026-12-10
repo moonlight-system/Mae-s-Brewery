@@ -1,5 +1,6 @@
 import {
   recipes as bundled,
+  type Category,
   type Cocktail,
   type Ingredient,
   type Recipes,
@@ -22,6 +23,10 @@ export type CustomData = {
    * a new name and/or color replaces the bundled one everywhere)
    */
   ingredients: Record<string, Ingredient>;
+  /** Ingredient categories created by the user (the built-in ones are not stored) */
+  categories: Record<string, Category>;
+  /** Ids of built-in categories the user deleted */
+  hiddenCategories: string[];
   /** Ids of bundled recipes the user deleted */
   hidden: string[];
   /** Ids of bundled ingredients the user deleted */
@@ -37,12 +42,27 @@ export type CustomData = {
 export const EMPTY_CUSTOM: CustomData = {
   cocktails: {},
   ingredients: {},
+  categories: {},
+  hiddenCategories: [],
   hidden: [],
   hiddenIngredients: [],
   organisation: EMPTY_ORG,
   startId: null,
   collapsed: [],
 };
+
+const FORBIDDEN = new Set(["__proto__", "constructor", "prototype"]);
+
+function cleanCategories(raw: unknown): Record<string, Category> {
+  const out: Record<string, Category> = {};
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return out;
+  for (const [id, c] of Object.entries(raw)) {
+    if (FORBIDDEN.has(id)) continue;
+    const label = (c as { label?: unknown } | null)?.label;
+    if (typeof label === "string" && label.trim()) out[id] = { label: label.trim() };
+  }
+  return out;
+}
 
 export function loadCustom(): CustomData {
   try {
@@ -52,6 +72,10 @@ export function loadCustom(): CustomData {
     return {
       cocktails: parsed.cocktails ?? {},
       ingredients: parsed.ingredients ?? {},
+      categories: cleanCategories(parsed.categories),
+      hiddenCategories: Array.isArray(parsed.hiddenCategories)
+        ? parsed.hiddenCategories.filter((c): c is string => typeof c === "string")
+        : [],
       hidden: Array.isArray(parsed.hidden) ? parsed.hidden : [],
       hiddenIngredients: Array.isArray(parsed.hiddenIngredients)
         ? parsed.hiddenIngredients
@@ -144,5 +168,10 @@ export function mergeRecipes(custom: CustomData): Recipes {
   };
   for (const id of custom.hiddenIngredients) delete ingredients[id];
 
-  return { ingredients, cocktails };
+  return {
+    ingredients,
+    cocktails,
+    categories: custom.categories,
+    hiddenCategories: custom.hiddenCategories,
+  };
 }

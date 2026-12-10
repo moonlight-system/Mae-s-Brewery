@@ -8,18 +8,22 @@ export type Step =
   | {
       type: "ingredient";
       ingredient: string;
+      /** A number. With the unit "%", the share of the glass's volume (0-100). */
       quantity?: number;
       unit?: string;
+      /** Free text used instead of a number when there is no unit ("3-4 feuilles") */
+      quantityText?: string;
       mode?: StepMode;
       /** An optional ingredient is shown with "(optionnel)" next to its name */
       optional?: boolean;
     }
   | { type: "action"; action: string };
 
-/** A new amount for an ingredient of the recipe: a quantity (with its unit) or a "top" / "thin" layer. */
+/** A new amount for an ingredient of the recipe: a quantity (with its unit), a text, or a "top" / "thin" layer. */
 export type QuantityChange = {
   quantity?: number;
   unit?: string;
+  quantityText?: string;
   mode?: StepMode;
 };
 
@@ -63,17 +67,12 @@ export type Cocktail = {
 
 /* ---------- Ingredient categories ---------- */
 
-export type IngredientCategory =
-  | "bitters"
-  | "alcohols"
-  | "liqueurs"
-  | "syrups"
-  | "softs"
-  | "toppings"
-  | "solids"
-  | "other";
+/** Built-in category ids, or the id of a category created by the user. */
+export type IngredientCategory = string;
 
-/** In the order they are shown. */
+export type Category = { label: string };
+
+/** The categories that come with the app, in the order they are shown. */
 export const INGREDIENT_CATEGORIES: { id: IngredientCategory; label: string }[] = [
   { id: "bitters", label: "Bitters" },
   { id: "alcohols", label: "Alcools" },
@@ -85,13 +84,30 @@ export const INGREDIENT_CATEGORIES: { id: IngredientCategory; label: string }[] 
   { id: "other", label: "Autres" },
 ];
 
-export const isCategoryId = (v: unknown): v is IngredientCategory =>
-  typeof v === "string" && INGREDIENT_CATEGORIES.some((c) => c.id === v);
+/** Built-in categories followed by the ones the user created (the "other" one stays last). */
+export function allCategories(
+  custom?: Record<string, Category>,
+  hidden: string[] = []
+): { id: IngredientCategory; label: string }[] {
+  const extra = Object.entries(custom ?? {}).map(([id, c]) => ({ id, label: c.label }));
+  const visible = INGREDIENT_CATEGORIES.filter((c) => !hidden.includes(c.id));
+  const base = visible.filter((c) => c.id !== "other");
+  const other = visible.filter((c) => c.id === "other");
+  return [...base, ...extra, ...other];
+}
 
-/** Keeps the valid category ids of a stored value, without duplicates. */
+const FORBIDDEN_CATEGORY_IDS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** Keeps the valid category ids of a stored value (any non-empty text), without duplicates. */
 export function normalizeCategories(raw: unknown): IngredientCategory[] {
   if (!Array.isArray(raw)) return [];
-  return [...new Set(raw.filter(isCategoryId))];
+  return [
+    ...new Set(
+      raw.filter(
+        (c): c is string => typeof c === "string" && c !== "" && !FORBIDDEN_CATEGORY_IDS.has(c)
+      )
+    ),
+  ];
 }
 
 export type Ingredient = {
@@ -106,6 +122,10 @@ export type Ingredient = {
 export type Recipes = {
   ingredients: Record<string, Ingredient>;
   cocktails: Record<string, Cocktail>;
+  /** Categories created by the user (the built-in ones are not listed here) */
+  categories?: Record<string, Category>;
+  /** Ids of built-in categories the user deleted */
+  hiddenCategories?: string[];
 };
 
 // TypeScript infers plain `string` for "type" in the JSON, so we assert the shape once here.
@@ -159,7 +179,7 @@ const DEFAULT_CATEGORY: Record<string, IngredientCategory[]> = {
 export function categoriesOf(id: string, ingredient?: Ingredient): IngredientCategory[] {
   const chosen = normalizeCategories(ingredient?.categories);
   if (chosen.length > 0) return chosen;
-  if (ingredient?.category && isCategoryId(ingredient.category)) return [ingredient.category];
+  if (typeof ingredient?.category === "string" && ingredient.category) return [ingredient.category];
   return has(DEFAULT_CATEGORY, id) ? DEFAULT_CATEGORY[id] : ["other"];
 }
 
@@ -217,6 +237,9 @@ export function resolveVariant(cocktail: Cocktail, variantId?: string) {
         ...(s.optional ? { optional: true } : {}),
       };
       if (change.mode) return { ...base, mode: change.mode };
+      if (change.quantityText !== undefined) {
+        return { ...base, quantityText: change.quantityText };
+      }
       if (change.quantity === undefined) return s;
       return change.unit
         ? { ...base, quantity: change.quantity, unit: change.unit }
@@ -260,6 +283,8 @@ export const GLASS_PX = 440;
 
 export const MAX_RATING = 5;
 export const MAX_DESCRIPTION = 140;
+/** Longest free-text quantity ("3-4 feuilles") */
+export const MAX_QUANTITY_TEXT = 40;
 
 const TOP_SHARE = 0.25; // a "top with" layer takes this share of the glass
 const THIN_SHARE = 0.04; // a "thin layer" takes this share (about 17 px on a wide screen)
@@ -316,11 +341,12 @@ function proportionalHeights(weights: number[], glassHeight: number, minBar: num
   );
 }
 
-type Kind = "none" | "normal" | StepMode;
+/** "percent": a share of the glass given in %, like 30 % */
+type Kind = "none" | "normal" | "percent" | StepMode;
 
 /**
- * "top" and "thin" layers get a fixed share of the glass; the other layers split what
- * is left in proportion to their quantities.
+ * "top", "thin" and "percent" layers get a fixed share of the glass; the other layers split
+ * what is left in proportion to their quantities.
  */
 function barHeights(kinds: Kind[], weights: number[], glassHeight: number, minBar: number): number[] {
   const out = kinds.map(() => 0);
@@ -334,30 +360,48 @@ function barHeights(kinds: Kind[], weights: number[], glassHeight: number, minBa
     } else if (kind === "thin") {
       out[i] = THIN_SHARE * glassHeight;
       fixedIdx.push(i);
+    } else if (kind === "percent") {
+      out[i] = Math.min(1, weights[i] / 100) * glassHeight;
+      fixedIdx.push(i);
     } else if (kind === "normal") {
       normalIdx.push(i);
     }
   });
 
-  let fixedTotal = fixedIdx.reduce((sum, i) => sum + out[i], 0);
+  // Percentages are exact: they only shrink if they add up to more than the whole glass
+  const percentIdx = fixedIdx.filter((i) => kinds[i] === "percent");
+  const shareIdx = fixedIdx.filter((i) => kinds[i] !== "percent"); // "top" / "thin"
+  let percentTotal = percentIdx.reduce((sum, i) => sum + out[i], 0);
+  if (percentTotal > glassHeight) {
+    percentIdx.forEach((i) => (out[i] *= glassHeight / percentTotal));
+    percentTotal = glassHeight;
+  }
+  const remaining = glassHeight - percentTotal;
+  let shareTotal = shareIdx.reduce((sum, i) => sum + out[i], 0);
 
   if (normalIdx.length === 0) {
-    // Only top / thin layers: stretch them to fill the glass
-    if (fixedTotal > 0) fixedIdx.forEach((i) => (out[i] *= glassHeight / fixedTotal));
+    // Only fixed layers. "top" / "thin" layers are stretched to fill what percentages leave
+    // (the whole glass when there are none); a glass of percentages alone may stay partly empty.
+    if (shareTotal > 0 && (percentIdx.length === 0 || shareTotal > remaining)) {
+      shareIdx.forEach((i) => (out[i] *= remaining / shareTotal));
+    }
     return out;
   }
 
-  // Many "top" layers must not squeeze the other ones out
-  const room = Math.max(glassHeight - normalIdx.length * minBar, glassHeight * 0.2);
-  if (fixedTotal > room) {
-    fixedIdx.forEach((i) => (out[i] *= room / fixedTotal));
-    fixedTotal = room;
+  // Many "top" / "thin" layers must not squeeze the other ones out
+  const room = Math.max(remaining - normalIdx.length * minBar, remaining * 0.2);
+  if (shareTotal > room) {
+    shareIdx.forEach((i) => (out[i] *= room / shareTotal));
+    shareTotal = room;
   }
 
+  // The remaining layers share the rest; their minimum height gives way when a
+  // percentage needs the room
+  const left = remaining - shareTotal;
   const shared = proportionalHeights(
     kinds.map((k, i) => (k === "normal" ? weights[i] : 0)),
-    glassHeight - fixedTotal,
-    minBar
+    left,
+    Math.min(minBar, left / normalIdx.length)
   );
   normalIdx.forEach((i) => (out[i] = shared[i]));
   return out;
@@ -377,7 +421,11 @@ export function buildLayout(
   const minBar = Math.min(MIN_PX, glassHeight / Math.max(count, 1));
 
   const heights = barHeights(
-    steps.map((s): Kind => (s.type === "ingredient" ? (s.mode ?? "normal") : "none")),
+    steps.map((s): Kind =>
+      s.type === "ingredient"
+        ? (s.mode ?? (s.unit === "%" && s.quantity ? "percent" : "normal"))
+        : "none"
+    ),
     steps.map((s) => (s.type === "ingredient" ? s.quantity || DEFAULT_CL : 0)),
     glassHeight,
     minBar
@@ -400,9 +448,11 @@ export function buildLayout(
             ? "à compléter"
             : step.mode === "thin"
               ? "fine couche"
-              : step.quantity
-                ? `${step.quantity}${step.unit ? ` ${step.unit}` : ""}`
-                : undefined,
+              : step.quantityText
+                ? step.quantityText
+                : step.quantity
+                  ? `${step.quantity}${step.unit ? ` ${step.unit}` : ""}`
+                  : undefined,
         optional: step.optional || undefined,
         bottom: offset,
         height,

@@ -1,8 +1,11 @@
 import {
+  INGREDIENT_CATEGORIES,
   MAX_DESCRIPTION,
+  MAX_QUANTITY_TEXT,
   MAX_RATING,
   categoriesOf,
   normalizeCategories,
+  type Category,
   type Cocktail,
   type Ingredient,
   type QuantityChange,
@@ -27,12 +30,15 @@ export type ExportFile = {
   format: typeof EXPORT_FORMAT;
   version: 1;
   exportedAt: string;
+  /** User-made categories used by the exported ingredients */
+  categories: Record<string, Category>;
   ingredients: Record<string, Ingredient>;
   cocktails: Record<string, Cocktail>;
 };
 
 /** What was found in an imported file, cleaned up and safe to use. */
 export type ParsedImport = {
+  categories: Record<string, Category>;
   ingredients: Record<string, Ingredient>;
   cocktails: Record<string, Cocktail>;
   /** Things in the file that were not valid and are left out */
@@ -80,14 +86,19 @@ export function buildExport(recipes: Recipes, ids: string[]): ExportFile {
   }
 
   const ingredients: Record<string, Ingredient> = {};
+  const categories: Record<string, Category> = {};
   for (const id of used) {
     if (has(recipes.ingredients, id)) {
       const ingredient = recipes.ingredients[id];
+      const cats = categoriesOf(id, ingredient);
       ingredients[id] = {
         ...ingredient,
         category: undefined, // the old single field is replaced by `categories`
-        categories: categoriesOf(id, ingredient),
+        categories: cats,
       };
+      for (const c of cats) {
+        if (recipes.categories && has(recipes.categories, c)) categories[c] = recipes.categories[c];
+      }
     }
   }
 
@@ -95,6 +106,7 @@ export function buildExport(recipes: Recipes, ids: string[]): ExportFile {
     format: EXPORT_FORMAT,
     version: 1,
     exportedAt: new Date().toISOString(),
+    categories,
     ingredients,
     cocktails,
   };
@@ -122,8 +134,14 @@ function cleanStep(raw: unknown): Step | null {
     } else {
       if (typeof raw.quantity === "number" && Number.isFinite(raw.quantity) && raw.quantity > 0) {
         step.quantity = raw.quantity;
+      } else if (typeof raw.quantityText === "string" && raw.quantityText.trim()) {
+        step.quantityText = raw.quantityText.trim().slice(0, MAX_QUANTITY_TEXT);
       }
       if (typeof raw.unit === "string" && raw.unit) step.unit = raw.unit;
+      // A percentage can't be more than the whole glass
+      if (step.unit === "%" && step.quantity !== undefined) {
+        step.quantity = Math.min(step.quantity, 100);
+      }
     }
     if (raw.optional === true) step.optional = true;
     return step;
@@ -144,14 +162,20 @@ function cleanSteps(raw: unknown): Step[] | null {
   return steps;
 }
 
-/** Null when it isn't a valid new amount (a "top" / "thin" layer, or a positive quantity). */
+/** Null when it isn't a valid new amount (a "top" / "thin" layer, a text, or a positive quantity). */
 function cleanQuantityChange(raw: unknown): QuantityChange | null {
   if (!isRecord(raw)) return null;
   if (raw.mode === "top" || raw.mode === "thin") return { mode: raw.mode };
   if (typeof raw.quantity === "number" && Number.isFinite(raw.quantity) && raw.quantity > 0) {
-    const change: QuantityChange = { quantity: raw.quantity };
-    if (typeof raw.unit === "string" && raw.unit) change.unit = raw.unit;
+    const unit = typeof raw.unit === "string" && raw.unit ? raw.unit : undefined;
+    const change: QuantityChange = {
+      quantity: unit === "%" ? Math.min(raw.quantity, 100) : raw.quantity,
+    };
+    if (unit) change.unit = unit;
     return change;
+  }
+  if (typeof raw.quantityText === "string" && raw.quantityText.trim()) {
+    return { quantityText: raw.quantityText.trim().slice(0, MAX_QUANTITY_TEXT) };
   }
   return null;
 }
@@ -293,6 +317,14 @@ export function parseImport(text: string): ParseResult {
 
   const skipped: string[] = [];
 
+  const categories: Record<string, Category> = {};
+  if (isRecord(root.categories)) {
+    for (const [id, c] of Object.entries(root.categories)) {
+      if (FORBIDDEN_IDS.has(id) || !isRecord(c)) continue;
+      if (typeof c.label === "string" && c.label.trim()) categories[id] = { label: c.label.trim() };
+    }
+  }
+
   const ingredients: Record<string, Ingredient> = {};
   if (isRecord(root.ingredients)) {
     for (const [id, raw] of Object.entries(root.ingredients)) {
@@ -324,7 +356,7 @@ export function parseImport(text: string): ParseResult {
     };
   }
 
-  return { ok: true, data: { ingredients, cocktails, skipped } };
+  return { ok: true, data: { categories, ingredients, cocktails, skipped } };
 }
 
 /* ---------- Merging into the app ---------- */
@@ -351,6 +383,7 @@ export function stableStringify(value: unknown): string {
  * - A recipe with the same id as one of yours but a different content is added as a copy
  *   named "… (importée)", or replaces yours when `replaceChanged` is true.
  * - Ingredients you already have are never overwritten by the file's version.
+ * - Categories used by new ingredients that you don't have yet are created.
  *
  * `current` is what the app shows now (recipes.json + the user's changes).
  */
@@ -365,6 +398,7 @@ export function runImport(
     ...custom,
     cocktails: { ...custom.cocktails },
     ingredients: { ...custom.ingredients },
+    categories: { ...custom.categories },
     hidden: [...custom.hidden],
     hiddenIngredients: [...custom.hiddenIngredients],
   };
@@ -380,12 +414,21 @@ export function runImport(
     next.hiddenIngredients = next.hiddenIngredients.filter((h) => h !== id);
   };
 
+  const knownCategory = (id: string) =>
+    INGREDIENT_CATEGORIES.some((c) => c.id === id) || has(next.categories, id);
+
   // Ingredients from the file that the app doesn't show yet (this includes ones you deleted)
   for (const [id, ingredient] of Object.entries(parsed.ingredients)) {
     if (has(current.ingredients, id)) continue;
     next.ingredients[id] = ingredient;
     unhideIngredient(id);
     plan.newIngredients.push(id);
+
+    for (const c of ingredient.categories ?? []) {
+      if (!knownCategory(c)) {
+        next.categories[c] = { label: parsed.categories[c]?.label ?? c };
+      }
+    }
   }
 
   // Ingredients that recipes use but nothing defines

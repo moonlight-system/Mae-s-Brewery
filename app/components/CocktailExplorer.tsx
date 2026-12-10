@@ -7,10 +7,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type TouchEvent as ReactTouchEvent,
 } from "react";
 import {
   GLASS_PX,
+  allCategories,
   buildLayout,
   resolveVariant,
   type Cocktail,
@@ -25,18 +27,27 @@ import {
   mergeRecipes,
   restoreHiddenRecipes,
   saveCustom,
+  usedIngredientIds,
   type CustomData,
 } from "../lib/customRecipes";
+import { CategoriesContext } from "../lib/categories";
 import IngredientManager from "./IngredientManager";
 import RecipeEditor from "./RecipeEditor";
 import RecipeTransfer from "./RecipeTransfer";
 import UpdateBanner from "./UpdateBanner";
 import { useBackHandler } from "../lib/backStack";
 import BackButton from "./BackButton";
-import { usedIngredientIds } from "../lib/customRecipes"; // add to the existing customRecipes import
 import {
-  buildTree, createFolder, deleteFolder, moveFolder, moveRecipe,
-  moveToFolder, renameFolder, type Organisation,
+  buildTree,
+  createFolder,
+  deleteFolder,
+  moveFolder,
+  moveFolderTo,
+  moveRecipe,
+  moveToFolder,
+  renameFolder,
+  type FolderNode,
+  type Organisation,
 } from "../lib/organize";
 import FolderDialogs, { type FolderDialogState } from "./FolderDialogs";
 import IngredientFilter from "./IngredientFilter";
@@ -297,8 +308,6 @@ function RecipeItem({
   );
 }
 
-type Section = { key: string; title: string; ids: string[]; folderId?: string };
-
 function MiniButton({
   label, path, onClick, disabled, danger,
 }: { label: string; path: string; onClick: () => void; disabled?: boolean; danger?: boolean }) {
@@ -324,17 +333,23 @@ const ICON = {
   up: "M6 15l6-6 6 6",
   down: "M6 9l6 6 6-6",
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  folderMove: "M5 12h14M13 6l6 6-6 6",
+  plus: "M12 5v14M5 12h14",
   edit: "M4 20h4l10-10-4-4L4 16z",
   trash: "M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3",
 };
 
-/** Collapsible folders, then the cocktails and shots that are not in a folder. */
+/** Collapsible folders (which can contain other folders), then the loose cocktails and shots. */
 function RecipeList({
-  sections, cocktails, activeId, organizing, collapsed, onToggleSection,
+  folders, cocktailIds, shotIds, cocktails, activeId, organizing, collapsed, onToggleSection,
   onSelect, onLongPress, onMoveRecipe, onPickFolder,
-  onMoveFolder, onRenameFolder, onDeleteFolder,
+  onMoveFolder, onPickParent, onCreateSub, onRenameFolder, onDeleteFolder,
 }: {
-  sections: Section[];
+  /** Top-level folders, each with its sub-folders */
+  folders: FolderNode[];
+  /** Recipes that are in no folder */
+  cocktailIds: string[];
+  shotIds: string[];
   cocktails: Record<string, Cocktail>;
   activeId: string;
   organizing: boolean;
@@ -346,82 +361,113 @@ function RecipeList({
   onMoveRecipe: (siblings: string[], id: string, delta: -1 | 1) => void;
   onPickFolder: (recipeId: string) => void;
   onMoveFolder: (folderId: string, delta: -1 | 1) => void;
+  /** Opens the "move this folder into…" dialog */
+  onPickParent: (folderId: string) => void;
+  onCreateSub: (parentId: string) => void;
   onRenameFolder: (folderId: string) => void;
   onDeleteFolder: (folderId: string) => void;
 }) {
-  if (sections.length === 0) {
+  if (folders.length === 0 && cocktailIds.length === 0 && shotIds.length === 0) {
     return <p className="px-3 text-sm text-neutral-500">Aucune recette.</p>;
   }
-  const folderIds = sections.flatMap((s) => (s.folderId ? [s.folderId] : []));
+
+  const summary = (title: string, count: number, isFolder: boolean) => (
+    <summary
+      className={`flex cursor-pointer list-none items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-neutral-400 transition-colors hover:text-neutral-200 ${focusRing} [&::-webkit-details-marker]:hidden`}
+    >
+      <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0 transition-transform [details[open]>summary>&]:rotate-90"
+        fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+        strokeLinejoin="round" aria-hidden="true">
+        <path d="M9 6l6 6-6 6" />
+      </svg>
+      {isFolder && (
+        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor"
+          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d={ICON.folder} />
+        </svg>
+      )}
+      <span className="min-w-0 truncate">{title}</span>
+      <span className="text-neutral-600">{count}</span>
+    </summary>
+  );
+
+  const rows = (ids: string[]) =>
+    ids.map((id, i) => (
+      <li key={id} className="flex items-center gap-0.5">
+        <div className="min-w-0 flex-1">
+          <RecipeItem id={id} cocktail={cocktails[id]} active={id === activeId}
+            onSelect={onSelect} onLongPress={onLongPress} />
+        </div>
+        {organizing && (
+          <>
+            <MiniButton label="Monter" path={ICON.up} disabled={i === 0}
+              onClick={() => onMoveRecipe(ids, id, -1)} />
+            <MiniButton label="Descendre" path={ICON.down} disabled={i === ids.length - 1}
+              onClick={() => onMoveRecipe(ids, id, 1)} />
+            <MiniButton label="Déplacer vers un dossier" path={ICON.folder}
+              onClick={() => onPickFolder(id)} />
+          </>
+        )}
+      </li>
+    ));
+
+  const plain = (key: string, title: string, ids: string[]): ReactNode =>
+    ids.length === 0 ? null : (
+      <details
+        key={key}
+        open={!collapsed.includes(key)}
+        onToggle={(e) => onToggleSection(key, e.currentTarget.open)}
+        className="group"
+      >
+        {summary(title, ids.length, false)}
+        <ul className="mt-1 flex flex-col gap-1">{rows(ids)}</ul>
+      </details>
+    );
+
+  const folder = (node: FolderNode, siblings: FolderNode[]): ReactNode => {
+    const i = siblings.findIndex((s) => s.id === node.id);
+    return (
+      <details
+        key={node.id}
+        open={!collapsed.includes(node.id)}
+        onToggle={(e) => onToggleSection(node.id, e.currentTarget.open)}
+        className="group"
+      >
+        {summary(node.name, node.total, true)}
+
+        {organizing && (
+          <div className="mt-1 flex flex-wrap items-center gap-0.5 px-2">
+            <MiniButton label="Monter le dossier" path={ICON.up} disabled={i === 0}
+              onClick={() => onMoveFolder(node.id, -1)} />
+            <MiniButton label="Descendre le dossier" path={ICON.down} disabled={i === siblings.length - 1}
+              onClick={() => onMoveFolder(node.id, 1)} />
+            <MiniButton label="Déplacer le dossier dans un autre dossier" path={ICON.folderMove}
+              onClick={() => onPickParent(node.id)} />
+            <MiniButton label="Ajouter un sous-dossier" path={ICON.plus}
+              onClick={() => onCreateSub(node.id)} />
+            <MiniButton label="Renommer le dossier" path={ICON.edit}
+              onClick={() => onRenameFolder(node.id)} />
+            <MiniButton label="Supprimer le dossier" path={ICON.trash} danger
+              onClick={() => onDeleteFolder(node.id)} />
+          </div>
+        )}
+
+        <div className="ml-3 mt-1 flex flex-col gap-1 border-l border-white/10 pl-1">
+          {node.children.map((child) => folder(child, node.children))}
+          {node.ids.length > 0 && <ul className="flex flex-col gap-1">{rows(node.ids)}</ul>}
+          {node.total === 0 && node.children.length === 0 && (
+            <p className="px-3 py-2 text-sm text-neutral-600">Dossier vide</p>
+          )}
+        </div>
+      </details>
+    );
+  };
 
   return (
     <div className="flex flex-col gap-3">
-      {sections.map((section) => {
-        const fi = section.folderId ? folderIds.indexOf(section.folderId) : -1;
-        return (
-          <details
-            key={section.key}
-            open={!collapsed.includes(section.key)}
-            onToggle={(e) => onToggleSection(section.key, e.currentTarget.open)}
-            className="group"
-          >
-            <summary
-              className={`flex cursor-pointer list-none items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-neutral-400 transition-colors hover:text-neutral-200 ${focusRing} [&::-webkit-details-marker]:hidden`}
-            >
-              <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0 transition-transform group-open:rotate-90"
-                fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
-                strokeLinejoin="round" aria-hidden="true">
-                <path d="M9 6l6 6-6 6" />
-              </svg>
-              {section.folderId && (
-                <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor"
-                  strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d={ICON.folder} />
-                </svg>
-              )}
-              <span className="min-w-0 truncate">{section.title}</span>
-              <span className="text-neutral-600">{section.ids.length}</span>
-            </summary>
-
-            {organizing && section.folderId && (
-              <div className="mt-1 flex items-center gap-0.5 px-2">
-                <MiniButton label="Monter le dossier" path={ICON.up} disabled={fi === 0}
-                  onClick={() => onMoveFolder(section.folderId!, -1)} />
-                <MiniButton label="Descendre le dossier" path={ICON.down} disabled={fi === folderIds.length - 1}
-                  onClick={() => onMoveFolder(section.folderId!, 1)} />
-                <MiniButton label="Renommer le dossier" path={ICON.edit}
-                  onClick={() => onRenameFolder(section.folderId!)} />
-                <MiniButton label="Supprimer le dossier" path={ICON.trash} danger
-                  onClick={() => onDeleteFolder(section.folderId!)} />
-              </div>
-            )}
-
-            <ul className={`mt-1 flex flex-col gap-1 ${section.folderId ? "ml-3 border-l border-white/10 pl-1" : ""}`}>
-              {section.ids.length === 0 && (
-                <li className="px-3 py-2 text-sm text-neutral-600">Dossier vide</li>
-              )}
-              {section.ids.map((id, i) => (
-                <li key={id} className="flex items-center gap-0.5">
-                  <div className="min-w-0 flex-1">
-                    <RecipeItem id={id} cocktail={cocktails[id]} active={id === activeId}
-                      onSelect={onSelect} onLongPress={onLongPress} />
-                  </div>
-                  {organizing && (
-                    <>
-                      <MiniButton label="Monter" path={ICON.up} disabled={i === 0}
-                        onClick={() => onMoveRecipe(section.ids, id, -1)} />
-                      <MiniButton label="Descendre" path={ICON.down} disabled={i === section.ids.length - 1}
-                        onClick={() => onMoveRecipe(section.ids, id, 1)} />
-                      <MiniButton label="Déplacer vers un dossier" path={ICON.folder}
-                        onClick={() => onPickFolder(id)} />
-                    </>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </details>
-        );
-      })}
+      {folders.map((node) => folder(node, folders))}
+      {plain("cocktails", "Cocktails", cocktailIds)}
+      {plain("shots", "Shots", shotIds)}
     </div>
   );
 }
@@ -1039,6 +1085,11 @@ export default function CocktailExplorer() {
   // recipes.json plus what the user added / edited / deleted (kept on the device)
   const [custom, setCustom] = useState<CustomData>(EMPTY_CUSTOM);
   const data = useMemo(() => mergeRecipes(custom), [custom]);
+  // Built-in and user-made ingredient categories, shared with the pickers through a context
+  const categoryList = useMemo(
+    () => allCategories(data.categories, data.hiddenCategories),
+    [data]
+  );
 
   const [selectedId, setSelectedId] = useState("");
   const [variantId, setVariantId] = useState<string | undefined>(undefined);
@@ -1143,11 +1194,8 @@ export default function CocktailExplorer() {
 
   const tree = buildTree(shownIds, org, !filtering);
   const isShotId = (id: string) => data.cocktails[id].type === "shot";
-  const sections = ([
-    ...tree.folders.map((f) => ({ key: f.id, title: f.name, ids: f.ids, folderId: f.id })),
-    { key: "cocktails", title: "Cocktails", ids: tree.loose.filter((id) => !isShotId(id)) },
-    { key: "shots", title: "Shots", ids: tree.loose.filter(isShotId) },
-  ] as Section[]).filter((s) => s.folderId || s.ids.length > 0);
+  const looseCocktails = tree.loose.filter((id) => !isShotId(id));
+  const looseShots = tree.loose.filter(isShotId);
 
   // undefined is the base recipe, followed by every variant
   const options: (string | undefined)[] = [
@@ -1288,6 +1336,45 @@ export default function CocktailExplorer() {
     update({ ...custom, hiddenIngredients: [] });
   }
 
+  /* ----- Ingredient categories ----- */
+
+  function addCategory(label: string) {
+    const id = `cat-${Date.now().toString(36)}`;
+    update({ ...custom, categories: { ...custom.categories, [id]: { label } } });
+  }
+
+  function renameCategory(id: string, label: string) {
+    if (!Object.prototype.hasOwnProperty.call(custom.categories, id)) return;
+    update({ ...custom, categories: { ...custom.categories, [id]: { label } } });
+  }
+
+  // The ingredients are kept: they are only taken out of the deleted category
+  function deleteCategory(id: string) {
+    // A built-in category can't be removed from the app, so it is hidden (and can be restored)
+    if (!Object.prototype.hasOwnProperty.call(custom.categories, id)) {
+      if (!custom.hiddenCategories.includes(id)) {
+        update({ ...custom, hiddenCategories: [...custom.hiddenCategories, id] });
+      }
+      return;
+    }
+    const categories = { ...custom.categories };
+    delete categories[id];
+    const ingredients: Record<string, Ingredient> = {};
+    for (const [ingId, ing] of Object.entries(custom.ingredients)) {
+      if (!ing.categories?.includes(id)) {
+        ingredients[ingId] = ing;
+        continue;
+      }
+      const left = ing.categories.filter((c) => c !== id);
+      ingredients[ingId] = { ...ing, categories: left.length > 0 ? left : undefined };
+    }
+    update({ ...custom, categories, ingredients });
+  }
+
+  function restoreCategories() {
+    update({ ...custom, hiddenCategories: [] });
+  }
+
   function openEditor(id: string | null) {
     setSheetId(null);
     setEditor({ id });
@@ -1410,7 +1497,7 @@ export default function CocktailExplorer() {
       <ListToolbar
         organizing={organizing}
         filterCount={activeFilter.length}
-        onCreateFolder={() => setFolderDialog({ kind: "create" })}
+        onCreateFolder={() => setFolderDialog({ kind: "create", parent: null })}
         onToggleOrganize={() => setOrganizing((v) => !v)}
         onFilter={() => setFilterOpen(true)}
       />
@@ -1423,7 +1510,9 @@ export default function CocktailExplorer() {
         />
       )}
       <RecipeList
-        sections={sections}
+        folders={tree.folders}
+        cocktailIds={looseCocktails}
+        shotIds={looseShots}
         cocktails={data.cocktails}
         activeId={cocktailId}
         organizing={organizing}
@@ -1436,6 +1525,8 @@ export default function CocktailExplorer() {
         }
         onPickFolder={(recipeId) => setFolderDialog({ kind: "move", recipeId })}
         onMoveFolder={(id, delta) => updateOrg(moveFolder(org, id, delta))}
+        onPickParent={(id) => setFolderDialog({ kind: "moveFolder", id })}
+        onCreateSub={(parent) => setFolderDialog({ kind: "create", parent })}
         onRenameFolder={(id) => setFolderDialog({ kind: "rename", id })}
         onDeleteFolder={(id) => setFolderDialog({ kind: "delete", id })}
       />
@@ -1464,6 +1555,7 @@ export default function CocktailExplorer() {
   );
 
   return (
+    <CategoriesContext.Provider value={categoryList}>
     <div className="flex h-dvh flex-col md:flex-row">
       <BackButton/>
       {/* Phone top bar: just the title, the menu button lives at the bottom right */}
@@ -1595,10 +1687,16 @@ export default function CocktailExplorer() {
         <IngredientManager
           ingredients={data.ingredients}
           cocktails={data.cocktails}
+          customCategories={custom.categories}
+          hiddenCategoryCount={custom.hiddenCategories.length}
+          onRestoreCategories={restoreCategories}
           canRestore={custom.hiddenIngredients.length > 0}
           onSave={saveIngredient}
           onDelete={deleteIngredient}
           onRestore={restoreIngredients}
+          onAddCategory={addCategory}
+          onRenameCategory={renameCategory}
+          onDeleteCategory={deleteCategory}
           onClose={() => setIngredientsOpen(false)}
         />
       )}
@@ -1639,8 +1737,8 @@ export default function CocktailExplorer() {
           folderDialog?.kind === "move" ? data.cocktails[folderDialog.recipeId]?.name : undefined
         }
         onClose={() => setFolderDialog(null)}
-        onCreate={(name) => {
-          updateOrg(createFolder(org, name));
+        onCreate={(name, parent) => {
+          updateOrg(createFolder(org, name, parent));
           setFolderDialog(null);
         }}
         onRename={(id, name) => {
@@ -1653,6 +1751,10 @@ export default function CocktailExplorer() {
         }}
         onMove={(recipeId, folderId) => {
           updateOrg(moveToFolder(org, recipeId, folderId));
+          setFolderDialog(null);
+        }}
+        onMoveFolder={(id, parent) => {
+          updateOrg(moveFolderTo(org, id, parent));
           setFolderDialog(null);
         }}
       />
@@ -1756,5 +1858,6 @@ export default function CocktailExplorer() {
         )}
       </main>
     </div>
+    </CategoriesContext.Provider>
   );
 }
